@@ -319,7 +319,7 @@ impl Task {
     ) -> Result<String> {
         let selection = resolve(state, &self.app_id, &self.selection_key, device)?;
         let bound = match (selection.checksum, selection.asset.sha256) {
-            (ApkChecksum::Available, Some(sha)) => {
+            (AssetChecksum::Available, Some(sha)) => {
                 self.status == Status::Verified
                     && self.digest == Digest::Verified
                     && self
@@ -327,7 +327,7 @@ impl Task {
                         .as_ref()
                         .is_some_and(|actual| sha.eq_ignore_ascii_case(actual))
             }
-            (ApkChecksum::Absent, None) => {
+            (AssetChecksum::Absent, None) => {
                 self.status == Status::CompletedUnverified
                     && self.digest == Digest::CompletedUnverified
             }

@@ -1,7 +1,7 @@
 //! 当前发布的文件清单。包含平台安装包之外的分包和其他系统文件，不判断能否安装。
 use super::AppState;
 use crate::github::{detail_fetch::file_checksum, models::GitHubReleaseResponse};
-use crate::models::{ApkChecksum, AppDetail, ReleaseAsset};
+use crate::models::{AppDetail, AssetChecksum, ReleaseAsset};
 use crate::repositories::detail_service;
 use crate::AppResult;
 use serde::Serialize;
@@ -20,7 +20,7 @@ pub enum DigestBasis {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ReleaseFile {
-    /// 应用、发布、附件身份和摘要的指纹。只用于查找，不含地址，也不能当作 APK 选择使用。
+    /// 应用、发布、构建资产身份和摘要的指纹。只用于查找，不含地址，也不能当作 APK 选择使用。
     pub key: Option<String>,
     pub name: String,
     /// 发布方没有给出大小时为 `None`。
@@ -42,9 +42,11 @@ pub struct ReleaseFiles {
     pub incomplete: bool,
     /// 托管源已把发布仓转到这个坐标，全部文件都属于它。收录坐标更新前不能在应用内取得，刷新也不会改变。
     pub moved_to: Option<String>,
+    /// 私有仓库的文件需要凭据才能取得，而公共下载不带凭据，只能在发布页下载。
+    pub private: bool,
 }
 
-/// 附件的下载来源，仅核心持有。
+/// 构建资产的下载来源，仅核心持有。
 #[derive(Debug, Clone)]
 pub(in crate::services) struct Source {
     pub asset: ReleaseAsset,
@@ -63,13 +65,13 @@ impl Inventory {
         self.sources.get(key)
     }
 
-    /// 读取同版清单，得到所选附件的最终依据。没有原始响应的托管源只有已入库的摘要。
-    pub async fn checksum(&self, source: &Source) -> (Option<String>, ApkChecksum) {
+    /// 读取同版清单，得到所选构建资产的最终依据。没有原始响应的托管源只有已入库的摘要。
+    pub async fn checksum(&self, source: &Source) -> (Option<String>, AssetChecksum) {
         match &self.raw {
             Some(raw) => file_checksum(raw, &source.repo, &source.asset.name).await,
             None => match &source.asset.sha256 {
-                Some(sha) => (Some(sha.clone()), ApkChecksum::Available),
-                None => (None, ApkChecksum::Absent),
+                Some(sha) => (Some(sha.clone()), AssetChecksum::Available),
+                None => (None, AssetChecksum::Absent),
             },
         }
     }
@@ -113,7 +115,7 @@ fn describe(asset: &ReleaseAsset, listed: bool, digest: DigestBasis) -> ReleaseF
 fn manifest_covers(manifests: &[String], name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     manifests.iter().any(|manifest| {
-        // 单文件清单只说明同名附件，其余按聚合清单处理。
+        // 单文件清单只说明同名构建资产，其余按聚合清单处理。
         match manifest.strip_prefix(name.as_str()) {
             Some(rest) => rest.starts_with(".sha256"),
             None => {
@@ -173,16 +175,17 @@ pub(in crate::services) fn inventory(
                 .filter(|value| yezi_model::digest::is_sha256_hex(value))
                 .map(str::to_ascii_lowercase);
             let shown = listed.get(item.name.as_str());
-            let basis =
-                if conflicts.and_then(|map| map.get(&item.name)) == Some(&ApkChecksum::Conflict) {
-                    DigestBasis::Conflict
-                } else if sha256.is_some() || shown.is_some_and(|asset| asset.sha256.is_some()) {
-                    DigestBasis::Published
-                } else if manifest_covers(&manifests, &item.name) {
-                    DigestBasis::Manifest
-                } else {
-                    DigestBasis::Absent
-                };
+            let basis = if conflicts.and_then(|map| map.get(&item.name))
+                == Some(&AssetChecksum::Conflict)
+            {
+                DigestBasis::Conflict
+            } else if sha256.is_some() || shown.is_some_and(|asset| asset.sha256.is_some()) {
+                DigestBasis::Published
+            } else if manifest_covers(&manifests, &item.name) {
+                DigestBasis::Manifest
+            } else {
+                DigestBasis::Absent
+            };
             assets.push((
                 ReleaseAsset {
                     upstream_id: item.id.map(|id| id.to_string()),
@@ -209,7 +212,7 @@ pub(in crate::services) fn inventory(
             };
             assets.push((asset.clone(), true, basis));
         }
-        // 只有名字的附件也列出，用户能看到缓存缺了哪些文件。
+        // 只有名字的构建资产也列出，用户能看到缓存缺了哪些文件。
         for name in record.into_iter().flat_map(|row| row.asset_ids.keys()) {
             if !listed.contains_key(name.as_str()) && yezi_assets::is_product_display_asset(name) {
                 let asset = ReleaseAsset {
@@ -250,6 +253,11 @@ pub(in crate::services) fn inventory(
     let mut files = Vec::with_capacity(assets.len());
     for (asset, shown, basis) in assets {
         let mut file = describe(&asset, shown, basis);
+        // 私有仓库的文件没有键，因此也不能成为导出请求。
+        if detail.is_private {
+            files.push(file);
+            continue;
+        }
         let trusted = match record {
             Some(_) => {
                 raw.is_some()
@@ -299,7 +307,7 @@ pub(in crate::services) fn inventory(
     files.sort_by(|a, b| {
         (platform_order(a.platform), &a.name).cmp(&(platform_order(b.platform), &b.name))
     });
-    let revision = (!incomplete).then(|| {
+    let revision = (!incomplete && !detail.is_private).then(|| {
         let keys: Vec<_> = files.iter().map(|file| &file.key).collect();
         yezi_model::sha256_digest_hex(&serde_json::to_vec(&keys).expect("serializable keys"))
     });
@@ -310,6 +318,7 @@ pub(in crate::services) fn inventory(
             files,
             incomplete,
             moved_to,
+            private: detail.is_private,
         },
         sources,
         raw,

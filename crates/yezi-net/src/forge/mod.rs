@@ -18,6 +18,7 @@ pub use gitea::GiteaProvider;
 pub use github::GitHubProvider;
 pub use gitlab::GitLabProvider;
 pub use provider::{ForgeProvider, ForgeReleaseInfo, ForgeRepoInfo, LicenseMetadata};
+use yezi_model::FetchFailure;
 
 use std::sync::OnceLock;
 
@@ -60,7 +61,7 @@ impl ForgeRegistry {
     pub async fn fetch_repo(
         coord: &UniversalRepoCoord,
         token: Option<&str>,
-    ) -> Result<ForgeRepoInfo, String> {
+    ) -> Result<ForgeRepoInfo, FetchFailure> {
         Self::provider_for(coord.forge)
             .fetch_repo(&coord.host, &coord.owner, &coord.repo, token)
             .await
@@ -69,7 +70,7 @@ impl ForgeRegistry {
     pub async fn fetch_latest_release(
         coord: &UniversalRepoCoord,
         token: Option<&str>,
-    ) -> Result<ForgeReleaseInfo, String> {
+    ) -> Result<ForgeReleaseInfo, FetchFailure> {
         Self::provider_for(coord.forge)
             .fetch_latest_release(&coord.host, &coord.owner, &coord.repo, token)
             .await

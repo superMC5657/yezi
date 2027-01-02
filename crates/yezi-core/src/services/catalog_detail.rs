@@ -11,10 +11,10 @@ use crate::repositories::{card_hydrator, detail_service, DetailSources};
 use crate::AppState;
 
 pub(super) mod browse;
-pub(super) use browse::{browse_android_detail, browse_detail, read_readme};
+pub(super) use browse::{browse_android_detail, browse_detail, cached_actions, read_readme};
 pub use browse::{
-    AndroidDevice, ApkChoices, BrowseDetail, BrowseMode, BrowseStatus, DigestBasis, ProjectFacts,
-    ReadmePage, ReleaseFile, ReleaseFiles,
+    AndroidDevice, ApkChoices, BrowseAction, BrowseDetail, BrowseMode, BrowseStatus, DigestBasis,
+    ProjectFacts, ReadmePage, ReleaseFile, ReleaseFiles,
 };
 
 /// 应用详情：网络默认允许；TTL 命中直返缓存，否则走 ETag 条件请求拉取并落库。

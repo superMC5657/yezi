@@ -16,10 +16,10 @@ PACKAGE = "com.yezi.mobile"
 MACHINES = {"arm64-v8a": 183, "x86_64": 62}
 COMMANDS = {"get_startup_snapshot", "refresh_catalog", "device_info", "browse_home", "browse_apps",
             "browse_categories", "search_history", "search_online", "trend_board", "trend_cards", "app_platforms",
-            "favorite_apps", "toggle_favorite", "browse_detail", "catalog_icon",
+            "favorite_apps", "toggle_favorite", "browse_detail", "app_actions", "catalog_icon",
             "similar_apps", "recent_views", "confirmed_icons", "icon_source",
             "readme_page", "prepare_readme", "readme_image", "hand_off",
-            "file_exports", "start_file_export", "cancel_file_export", "save_file_export",
+            "file_exports", "start_file_export", "cancel_file_export", "stop_saving_export", "save_file_export",
             "apk_downloads", "start_apk_download", "cancel_apk_download",
             "apk_installs", "install_apk", "install_permission", "install_settings",
             "preview_apk_install", "preview_apk_link", "manage_apk", "check_apk_updates",

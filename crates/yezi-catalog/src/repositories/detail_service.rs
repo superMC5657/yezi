@@ -25,6 +25,7 @@ use crate::models::{AppCore, AppDetail, PlatformOutcome, PlatformsLiteResult};
 use crate::repositories::{DetailRepository, EtagWrite};
 use crate::{CatalogHost, RequestCredential};
 use std::collections::HashMap;
+use yezi_model::{FetchErrorKind, FetchFailure};
 
 mod updates;
 pub use updates::{release_checks, UpdateBatch, UpdateKind, UpdateTarget, BATCH_SIZE};
@@ -112,13 +113,29 @@ impl From<RefreshMode> for DetailMode {
     }
 }
 
+/// 一次详情读取。`failure` 说明为什么只能给出过期的本机详情。
+#[derive(Debug, Clone)]
+pub struct DetailFetch {
+    pub detail: AppDetail,
+    pub failure: Option<FetchErrorKind>,
+}
+
+impl From<AppDetail> for DetailFetch {
+    fn from(detail: AppDetail) -> Self {
+        Self {
+            detail,
+            failure: None,
+        }
+    }
+}
+
 /// 需要明确区分未发版和查询失败的读取。目录默认版本不能证明已有 Release。
 pub async fn resolve_release_detail(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,
     clean_id: &str,
     force_refresh: bool,
-) -> crate::AppResult<AppDetail> {
+) -> crate::AppResult<DetailFetch> {
     resolve_app_detail_shared(
         state,
         sources,
@@ -146,6 +163,7 @@ pub async fn resolve_app_detail(
         Resource::Detail.mode(force_refresh).into(),
     )
     .await
+    .map(|fetched| fetched.detail)
 }
 
 /// 跳过 `app_details` TTL 快径、直接走条件请求重验的详情决议（安装/更新下载前使用）：
@@ -157,7 +175,9 @@ pub async fn resolve_app_detail_revalidated(
     clean_id: &str,
 ) -> crate::AppResult<AppDetail> {
     let detail =
-        resolve_app_detail_shared(state, sources, clean_id, RefreshMode::Revalidate.into()).await?;
+        resolve_app_detail_shared(state, sources, clean_id, RefreshMode::Revalidate.into())
+            .await?
+            .detail;
     if detail.is_stale == Some(true) {
         if let Ok(db) = state.db() {
             if let Some(known_latest) =
@@ -205,7 +225,7 @@ async fn resolve_app_detail_shared(
     sources: DetailSources<'_>,
     clean_id: &str,
     mode: DetailMode,
-) -> crate::AppResult<AppDetail> {
+) -> crate::AppResult<DetailFetch> {
     let canonical =
         crate::forge::canonical_app_id(clean_id).unwrap_or_else(|| clean_id.trim().to_owned());
     let auth = match non_github_coord(&canonical) {
@@ -217,7 +237,7 @@ async fn resolve_app_detail_shared(
     let table = state
         .signals()
         .request_flights()
-        .get::<DetailFlight, _, crate::AppResult<AppDetail>>();
+        .get::<DetailFlight, _, crate::AppResult<DetailFetch>>();
     auth.scope(
         state.signals(),
         crate::request_scope::memo_scope(auth_key, async {
@@ -228,9 +248,9 @@ async fn resolve_app_detail_shared(
                     )))
                 })
                 .await;
-            if let Ok(detail) = outcome.as_ref() {
+            if let Ok(fetched) = outcome.as_ref() {
                 auth.check_current(state)?;
-                if detail.is_stale == Some(true) {
+                if fetched.detail.is_stale == Some(true) {
                     Scene::Detail.record(Sample::Stale);
                 }
             }
@@ -246,7 +266,7 @@ async fn resolve_app_detail_inner(
     clean_id: &str,
     mode: DetailMode,
     auth: &RequestCredential,
-) -> crate::AppResult<AppDetail> {
+) -> crate::AppResult<DetailFetch> {
     auth.check_current(state)?;
     let start = std::time::Instant::now();
     let force_refresh = !mode.refresh.allow_etag();
@@ -268,7 +288,7 @@ async fn resolve_app_detail_inner(
             if let Some(hint) = hit.platform_backfill {
                 persist_cached_platform_backfill(state, hint).await;
             }
-            return Ok(hit.detail);
+            return Ok(hit.detail.into());
         }
     }
     if let Some(coord) = non_github_coord(clean_id) {
@@ -284,7 +304,7 @@ async fn resolve_app_detail_inner(
         .await?);
     }
     let mut result = resolve_github_detail(state, sources, clean_id, mode, start, auth).await;
-    if matches!(&result, Err(e) if e == RELEASE_CACHE_MOVED) {
+    if matches!(&result, Err(e) if e.message == RELEASE_CACHE_MOVED) {
         result = resolve_github_detail(
             state,
             sources,
@@ -298,7 +318,7 @@ async fn resolve_app_detail_inner(
         )
         .await;
     }
-    result.map_err(|error| match error.as_str() {
+    result.map_err(|error| match error.message.as_str() {
         RELEASE_CACHE_MOVED | CATALOG_CHANGED | RELEASE_SUPERSEDED => {
             crate::AppError::ReleaseChanged
         }
@@ -488,25 +508,31 @@ async fn persist_cached_platform_backfill(state: &dyn CatalogHost, hint: Platfor
     }
 }
 
-/// 详情失败的统一降级：有旧行即返回 stale 投影，否则透传错误。
+/// 详情失败的统一降级：有旧行即返回 stale 投影并附上原因，否则透传错误。
 fn stale_or_fail(
     state: &dyn CatalogHost,
     clean_id: &str,
-    err: String,
+    err: FetchFailure,
     via: Option<String>,
     start: std::time::Instant,
-) -> Result<AppDetail, String> {
+) -> Result<DetailFetch, FetchFailure> {
     let reason = "fetch_error";
     if let Some(fallback) = project_from_cache(state, clean_id, false) {
         let mut ev = crate::z_log::WideEvent::new("detail", "fetch stale").with_started(start);
         ev.field("via", "cache:stale")
             .field("reason", reason)
+            .field("kind", err.kind.as_str())
             .dev_opt("forge", via.as_deref());
         ev.warn();
-        return Ok(fallback.detail);
+        return Ok(DetailFetch {
+            detail: fallback.detail,
+            failure: Some(err.kind),
+        });
     }
     let mut ev = crate::z_log::WideEvent::new("detail", "fetch failed").with_started(start);
-    ev.field("reason", reason).dev_opt("forge", via.as_deref());
+    ev.field("reason", reason)
+        .field("kind", err.kind.as_str())
+        .dev_opt("forge", via.as_deref());
     ev.warn();
     Err(err)
 }
@@ -520,7 +546,7 @@ async fn resolve_forge_detail(
     is_force: bool,
     start: std::time::Instant,
     auth: &RequestCredential,
-) -> Result<AppDetail, String> {
+) -> Result<DetailFetch, FetchFailure> {
     let version = state.catalog().projection_version();
     let token = auth.token();
     let cached_detail = if is_force {
@@ -698,7 +724,7 @@ async fn resolve_forge_detail(
         ev.step(format!("db:{}ms", d_ms));
     }
     ev.info();
-    Ok(detail)
+    Ok(detail.into())
 }
 
 /// 详情 ETag 预读（单次查询）：release / repo / readme 三端点的 `(etag, payload)`。
@@ -745,7 +771,7 @@ async fn resolve_github_detail(
     mode: DetailMode,
     start: std::time::Instant,
     auth: &RequestCredential,
-) -> Result<AppDetail, String> {
+) -> Result<DetailFetch, FetchFailure> {
     let is_force = !mode.refresh.allow_etag();
     let version = state.catalog().projection_version();
     let token = auth.token();
@@ -758,12 +784,12 @@ async fn resolve_github_detail(
                 ev.field("via", "cache:stale")
                     .field("reason", "unknown_coords");
                 ev.warn();
-                return Ok(fallback.detail);
+                return Ok(fallback.detail.into());
             }
             let mut ev = crate::z_log::WideEvent::new("detail", "fetch failed").with_started(start);
             ev.field("reason", "unknown_coords");
             ev.warn();
-            return Err(e);
+            return Err(e.into());
         }
     };
     let req_started_secs = crate::now_secs();
@@ -934,7 +960,7 @@ async fn resolve_github_detail(
     } else {
         ev.info();
     }
-    Ok(out.detail)
+    Ok(out.detail.into())
 }
 
 /// 详情无图标时从已确认的 `app_icon_cycles` 恢复选定图标（跳过显式置空的 L5）。
@@ -1447,7 +1473,7 @@ impl GithubReleaseProbe {
         }
         self.auth.check_current(state)?;
         let headers = crate::github::http::token_headers(self.auth.token());
-        if !self
+        if self
             .auth
             .scope(
                 state.signals(),
@@ -1460,6 +1486,7 @@ impl GithubReleaseProbe {
                 ),
             )
             .await
+            != Ok(true)
         {
             return Ok(false);
         }
@@ -2318,7 +2345,8 @@ async fn resolve_release(
         let info = sources
             .provider(coord.forge)
             .fetch_latest_release(&coord.host, &coord.owner, &coord.repo, token.as_deref())
-            .await?;
+            .await
+            .map_err(|failure| failure.message)?;
         if let Ok(db) = state.db() {
             let _ = db.expire_app_detail_if_version_differs(clean_id, &info.tag_name);
         }
@@ -2765,7 +2793,7 @@ async fn resolve_readme_once(
                     state
                         .signals()
                         .request_flights()
-                        .get::<DetailFlight, _, crate::AppResult<AppDetail>>()
+                        .get::<DetailFlight, _, crate::AppResult<DetailFetch>>()
                         .wait_if_running(&key)
                         .await;
                 }
@@ -2779,19 +2807,15 @@ async fn resolve_readme_once(
         )
         .await?;
 
-    if state.catalog_ctx().readme.current_readme_epoch(clean_id) == start_epoch
+    // 没读全的结果不保存，否则有效期内再打开会被当成完整正文，也会替换已有的完整正文。
+    if fetched.failure.is_none()
+        && state.catalog_ctx().readme.current_readme_epoch(clean_id) == start_epoch
         && !fetched.variants.is_empty()
     {
         let variants = &fetched.variants;
         if let Ok(db) = state.db() {
             auth.check(state, &db)?;
-            // 没读全的结果不进缓存，也不替换已有的完整正文。
-            if fetched.failure.is_some() {
-                let stored = db.get_app_detail(clean_id, None).ok().flatten();
-                if stored.is_some_and(|row| row.readme_variants.is_some_and(|v| !v.is_empty())) {
-                    return Ok(fetched);
-                }
-            } else if ttl_secs > 0 {
+            if ttl_secs > 0 {
                 state
                     .catalog_ctx()
                     .readme
@@ -2804,7 +2828,7 @@ async fn resolve_readme_once(
 }
 
 /// 详情对应的原始 Release 响应，含展示列表会略去的分包、签名和校验清单。
-/// 只在发布身份和全部附件 ID 都与详情一致时返回。
+/// 只在发布身份和全部构建资产 ID 都与详情一致时返回。
 pub fn release_inventory(
     state: &dyn CatalogHost,
     detail: &AppDetail,
@@ -2838,17 +2862,16 @@ pub fn release_inventory(
 }
 
 /// 本机保存的正文，不看有效期也不联网。未取得语言变体时用详情自带的默认正文，
-/// 但不包括没有 README 时按名称和简介拼出的占位文字。
+/// 但不包括没有 README 时按名称和简介拼出的占位文字。默认正文随详情读到，读取时间取详情的时间。
 pub fn cached_readme(
     state: &dyn CatalogHost,
     clean_id: &str,
-) -> crate::AppResult<Option<(Vec<crate::models::ReadmeVariant>, Option<i64>)>> {
+) -> crate::AppResult<Option<Vec<crate::models::ReadmeVariant>>> {
     let Some(row) = state.db()?.get_app_detail(clean_id, None)? else {
         return Ok(None);
     };
-    let cached_at = row.cached_at;
     if let Some(variants) = row.readme_variants.filter(|list| !list.is_empty()) {
-        return Ok(Some((variants, cached_at)));
+        return Ok(Some(variants));
     }
     let body = row.readme_markdown;
     let core = &row.core;
@@ -2862,8 +2885,9 @@ pub fn cached_readme(
         lang: String::new(),
         path: "README.md".into(),
         markdown: body,
+        read_at: row.cached_at,
     };
-    Ok(Some((vec![variant], cached_at)))
+    Ok(Some(vec![variant]))
 }
 
 #[cfg(test)]

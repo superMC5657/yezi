@@ -68,7 +68,7 @@ pub(crate) async fn recent_views(
     let request = async {
         match change {
             Some(RecentChange::Open(id)) => social.open_recent_view(&id)?,
-            Some(RecentChange::Clear) => social.clear_recent_views().await?,
+            Some(RecentChange::Clear) => social.clear_recent_views()?,
             None => {}
         }
         social.recent_views().await
@@ -119,17 +119,44 @@ pub(crate) struct IconChoice {
     can_cycle: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum IconRead {
+    /// The source recorded on this device. Never uses the network.
+    Cached,
+    /// The same, or the first usable source when none was recorded.
+    Normal,
+    Next,
+}
+
 /// Reads the saved icon source, or moves on to the next one.
 #[cfg_attr(target_os = "android", tauri::command(rename_all = "camelCase"))]
 pub(crate) async fn icon_source(
     session: SessionState<'_>,
     app_id: String,
-    next: bool,
+    mode: IconRead,
 ) -> Reply<IconChoice> {
     let app_id = canonical_app_id(&app_id).ok_or("invalid_app_id")?;
     let icons = session.running().await?.icons();
+    if mode == IconRead::Cached {
+        let local = icons.clone();
+        let id = app_id.clone();
+        let saved = tokio::task::spawn_blocking(move || local.saved_icon_source(&id))
+            .await
+            .map_err(|_| "icon_failed")?
+            .map_err(|_| "icon_failed")?;
+        // Level 0 means that no source has been recorded yet.
+        return Ok(IconChoice {
+            app_id,
+            image: None,
+            can_cycle: saved.as_ref().is_none_or(|row| !row.is_cataloged),
+            level: saved.as_ref().map_or(0, |row| row.level),
+            total: saved.as_ref().map_or(0, |row| row.total_levels),
+            source: saved.map(|row| row.source).unwrap_or_default(),
+        });
+    }
     let request = async {
-        if next {
+        if mode == IconRead::Next {
             icons.cycle_app_icon(&app_id).await
         } else {
             icons.restore_or_fetch_icon_cycle(&app_id).await
@@ -394,10 +421,14 @@ pub(super) mod tests {
             .await
             .unwrap();
         assert_eq!(ready.headings.len(), 1);
-        for next in [false, true] {
-            let refused = icon_source(session, "not a repository".into(), next).await;
+        for mode in [IconRead::Cached, IconRead::Normal, IconRead::Next] {
+            let refused = icon_source(session, "not a repository".into(), mode).await;
             assert_eq!(refused.err(), Some("invalid_app_id"));
         }
+        // A page opened without the network still tells that no source was chosen yet.
+        let unread = icon_source(session, "fixture/uncataloged".into(), IconRead::Cached).await;
+        let unread = unread.unwrap();
+        assert!(unread.can_cycle && unread.level == 0 && unread.image.is_none());
         assert!(
             !hand_off(session, Handoff::Link("market://details?id=a".into()))
                 .await

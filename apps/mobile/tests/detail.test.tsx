@@ -35,7 +35,7 @@ function detailOf(id: string, patch: Partial<Detail> = {}): Detail {
   };
 }
 const text = (repo: string, zh = true): ReadmePage => ({
-  app_id: 'org/' + repo, owner: 'org', repo, host: 'github.com', cached_at: null, failure: null, unchecked: false,
+  app_id: 'org/' + repo, owner: 'org', repo, host: 'github.com', kept: [], failure: null, unchecked: false,
   variants: [...zh ? [{ lang: 'zh-CN', path: 'README_zh.md', markdown: `# ${repo} 中文\n\n正文` }] : [],
     { lang: 'en-US', path: 'README.md', markdown: `# ${repo} English\n\nBody` }],
 });
@@ -223,14 +223,21 @@ it('counts a view once, survives a rebuild and clears the list', async () => {
   await waitFor(() => expect(main().queryByText('继续查看')).toBeNull());
 });
 
-it('cycles the icon only outside the catalog and keeps the old one when that fails', async () => {
+/** Answers icon reads on this device and online with the same source, and every change with the next deferred one. */
+function iconSources(appId: string, stored = { level: 2, source: 'avatar' }) {
   const fallback = call.getMockImplementation()!;
   const answers = [deferred<unknown>(), deferred<unknown>(), deferred<unknown>()];
+  const queue = [...answers];
   call.mockImplementation(async (name, args) => {
     if (name !== CMD.iconSource) return fallback(name, args);
-    const { appId, next } = args as { appId: string; next: boolean };
-    return next ? answers.shift()!.promise : { app_id: appId, image: PNG, source: 'avatar', level: 2, total: 5, can_cycle: true };
+    return (args as { mode: string }).mode === 'next' ? queue.shift()!.promise
+      : { app_id: appId, image: PNG, total: 5, can_cycle: true, ...stored };
   });
+  return answers;
+}
+
+it('cycles the icon only outside the catalog and keeps the old one when that fails', async () => {
+  const answers = iconSources(wild.id);
   const [first, second, third] = answers;
   show(alpha);
   render(<App />);
@@ -241,6 +248,7 @@ it('cycles the icon only outside the catalog and keeps the old one when that fai
   show(wild);
   render(<App />);
   await main().findByText('品牌库');
+  expect(sent(CMD.iconSource).map(args => args.mode)).toEqual(['cached', 'normal']);
   tap('换一个');
   await act(async () => first.fail('icon_failed'));
   expect(main().getByText('未能更换，保留原图标')).toBeTruthy();
@@ -255,10 +263,43 @@ it('cycles the icon only outside the catalog and keeps the old one when that fai
   expect(main().getByText('没有其他可用图标')).toBeTruthy();
 });
 
+it.each(['offline', 'mine'])('names the stored icon source %s without asking online', async place => {
+  if (place === 'offline') vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  const [changed] = iconSources(wild.id);
+  history.replaceState({ tab: place === 'mine' ? 'mine' : 'discover', app: wild }, '');
+  render(<App />);
+  await main().findByText('品牌库');
+  expect(sent(CMD.iconSource).map(args => args.mode)).toEqual(['cached']);
+  const change = main().getByRole('button', { name: '换一个' });
+  expect(change.hasAttribute('disabled')).toBe(place === 'offline');
+  if (place === 'offline') return;
+  fireEvent.click(change);
+  await act(async () => changed.finish({ app_id: wild.id, image: PNG, source: 'repo', level: 3, total: 5, can_cycle: true }));
+  expect(main().getByText('仓库文件')).toBeTruthy();
+});
+
+it('says when the icon source could not be read and reads it again', async () => {
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+  const fallback = call.getMockImplementation()!;
+  let broken = true;
+  call.mockImplementation(async (name, args) => {
+    if (name !== CMD.iconSource) return fallback(name, args);
+    if (broken) throw 'icon_failed';
+    return { app_id: wild.id, image: PNG, source: 'repo', level: 3, total: 5, can_cycle: true };
+  });
+  show(wild);
+  render(<App />);
+  await main().findByText('读取失败');
+  broken = false;
+  tap('重试 图标来源');
+  await main().findByText('仓库文件');
+});
+
 it.each(['network', 'timeout', 'rate-limited', 'unavailable'] as const)('keeps saved text readable and names a %s failure', async failure => {
   let broken = true;
-  readme = async (_, mode) => mode === 'cached' ? { ...text('alpha'), cached_at: 1_780_000_000 }
-    : broken ? { ...text('alpha'), variants: [], failure } : text('alpha');
+  const saved = text('alpha').variants.map((row, i) => ({ ...row, read_at: 1_780_000_000 + i * 864_000 }));
+  readme = async (_, mode) => mode === 'cached' ? { ...text('alpha'), variants: saved }
+    : broken ? { ...text('alpha'), variants: saved, kept: ['zh-CN', 'en-US'], failure } : text('alpha');
   show(alpha);
   render(<App />);
   const notice = await main().findByText(/未能更新 README/);
@@ -269,6 +310,18 @@ it.each(['network', 'timeout', 'rate-limited', 'unavailable'] as const)('keeps s
   tap('重试 README');
   await waitFor(() => expect(main().queryByText(/未能更新 README/)).toBeNull());
   expect(main().getByText('alpha 中文')).toBeTruthy();
+});
+
+it('tells a language that was just read from one that shows its stored copy', async () => {
+  const [zh, en] = text('alpha').variants;
+  readme = async () => ({ ...text('alpha'), variants: [{ ...zh, read_at: 1_790_000_000 }, { ...en, read_at: 1_780_000_000 }], kept: ['en-US'], failure: 'network' });
+  show(alpha);
+  render(<App />);
+  const notice = await main().findByText(/未能更新 README/);
+  expect(notice.textContent).toContain('当前语言已是最新');
+  fireEvent.click(main().getByRole('button', { name: 'EN' }));
+  const date = new Date(1_780_000_000_000);
+  await waitFor(() => expect(main().getByText(/未能更新 README/).textContent).toContain(`当前显示 ${date.getMonth() + 1}/${date.getDate()}`));
 });
 
 it('separates an unread README from a missing one and reads again after going online', async () => {
@@ -299,7 +352,7 @@ it('asks once per explicit refresh, including the README', async () => {
 
 const rich = `# Guide
 
-[Jump](#usage) [Docs](docs/guide.md) [Bad](javascript:alert(1)) [Market](market://details?id=x) [Broken](http://[bad)
+[Jump](#usage) [Docs](docs/guide.md) [Bad](javascript:alert(1)) [Market](market://details?id=x) [Broken](http://[bad) [Mail](mailto:team@example.com)
 
 <script>window.hacked = 1</script><img src=x onerror="window.hacked = 1"><a href="intent://x#Intent;end">Intent</a>
 <button onclick="window.__TAURI_INTERNALS__.invoke('install_apk')">Install</button>
@@ -342,6 +395,10 @@ it('renders repository text without running it or letting it reach a command', a
   const before = sent(CMD.handOff).length;
   fireEvent.click(within(body as HTMLElement).getByText('Docs'));
   await waitFor(() => expect(sent(CMD.handOff).slice(before)).toEqual([{ item: { link: 'https://github.com/org/alpha/blob/HEAD/docs/guide.md' } }]));
+  // The core refuses anything but web pages, and the reader then sees the address.
+  accepts = false;
+  fireEvent.click(within(body as HTMLElement).getByText('Mail'));
+  await screen.findByText('无法在浏览器中打开：mailto:team@example.com');
   for (const name of [CMD.install, CMD.startDownload, CMD.manage, CMD.installSettings]) expect(sent(name)).toEqual([]);
 });
 
@@ -484,6 +541,7 @@ it('exports a file through the picker without any APK download or install', asyn
         await picker.promise;
         break;
       case CMD.cancelExport: setTask({ status: 'cancelled' }); break;
+      case CMD.stopSaving: setTask({ status: 'ready', received: 2048, sha256: 'f'.repeat(64), digest: 'verified', reason: 'save_interrupted' }); break;
       default: return fallback(name, args);
     }
     return { revision, tasks };
@@ -510,6 +568,12 @@ it('exports a file through the picker without any APK download or install', asyn
   await exportsChanged();
   expect(main().getByText('正在保存')).toBeTruthy();
   expect(screen.getByRole('button', { name: '取消保存' })).toBeTruthy();
+  // Stopping a save answers while the picker is still open, and keeps the file.
+  const cancelled = sent(CMD.cancelExport).length;
+  tap('取消保存');
+  await main().findByText('保存没有完成，请重新选择位置。');
+  expect(sent(CMD.stopSaving)).toEqual([{ request: { attemptId: 'a1' } }]);
+  expect(sent(CMD.cancelExport)).toHaveLength(cancelled);
   setTask({ status: 'ready', received: 2048, sha256: 'f'.repeat(64), digest: 'verified', reason: 'target_unwritable' });
   await act(async () => picker.finish());
   expect(main().getByText('所选位置无法写入，请选择其他位置。')).toBeTruthy();
@@ -536,6 +600,10 @@ it('never offers a mismatched file and asks again after the release changed', as
   tap('刷新详情');
   await waitFor(() => expect(main().getAllByText('org/moved').length).toBeGreaterThan(0));
   expect(main().getByText(/来自其他版本/).textContent).toContain('v-alpha');
+  // The core would refuse to save it, so it can only go.
+  expect(main().queryByRole('button', { name: '保存到…' })).toBeNull();
+  expect(main().getByText(/发布已变化，这个文件不能再保存/)).toBeTruthy();
+  expect(main().getByRole('button', { name: '丢弃' })).toBeTruthy();
   tap(/^构建文件/);
   expect(screen.getByRole('button', { name: '仅下载 alpha-arm64.apk' })).toBeTruthy();
   // Expired or partial details cannot start anything.
@@ -564,4 +632,136 @@ it('names a rejected export request and keeps the file available', async () => {
   tap('仅下载 alpha.ipa');
   await main().findByText('设备可用空间不足，请释放空间后重试。');
   expect(screen.getByRole('button', { name: '仅下载 alpha.ipa' }).hasAttribute('disabled')).toBe(false);
+});
+
+it('sends files of a private repository to the release page', async () => {
+  const files = detailOf(alpha.id).files!;
+  detail = async id => detailOf(id, { files: { ...files, private: true, incomplete: true, files: files.files.map(row => ({ ...row, key: null })) } });
+  show(alpha);
+  render(<App />);
+  await main().findByText('alpha 中文');
+  tap(/^构建文件/);
+  expect(main().getByText('私有仓库的文件需要登录凭据，请前往发布页下载。')).toBeTruthy();
+  for (const button of main().getAllByRole('button', { name: /^仅下载/ })) expect(button.hasAttribute('disabled')).toBe(true);
+  tap('org/alpha · v-alpha');
+  await waitFor(() => expect(sent(CMD.handOff)).toEqual([{ item: { link: files.page } }]));
+});
+
+it.each(['network', 'timeout', 'rate-limited', 'unavailable'] as const)('says why release information failed with %s and asks again', async failure => {
+  const words = { network: '网络不可用', timeout: '读取超时', 'rate-limited': '请求过于频繁，请稍后重试', unavailable: '托管源暂时无法返回内容' }[failure];
+  let state: 'kept' | 'rejected' | 'fine' = 'kept';
+  detail = async (id, mode) => {
+    if (mode === 'cached') return detailOf(id, { is_stale: true });
+    if (state === 'rejected') throw failure;
+    return detailOf(id, state === 'kept' ? { is_stale: true, status: 'unavailable', failure } : { version: 'v-new' });
+  };
+  show(alpha);
+  render(<App />);
+  expect((await main().findByText(/发布信息请求失败/)).textContent).toContain(`${words}。显示缓存详情`);
+  expect(main().getByText('v-alpha')).toBeTruthy();
+  state = 'rejected';
+  tap('重试 发布信息');
+  await waitFor(() => expect(sent(CMD.detail).filter(args => args.mode === 'refresh')).toHaveLength(1));
+  await main().findByText(new RegExp(words));
+  state = 'fine';
+  await waitFor(() => tap('重试 发布信息'));
+  await main().findByText('v-new');
+  await waitFor(() => expect(main().queryByText(/发布信息请求失败/)).toBeNull());
+});
+
+it('labels rows with the action the detail page offers', async () => {
+  const gamma = { ...alpha, id: 'org/gamma', name: 'Gamma' };
+  const delta = { ...alpha, id: 'org/delta', name: 'Delta' };
+  Object.assign(rows, { [gamma.id]: gamma, [delta.id]: delta });
+  const fallback = call.getMockImplementation()!;
+  call.mockImplementation(async (name, args) => {
+    if (name === CMD.home) return { featured: [alpha, gamma, delta], recent: [], fallback: false };
+    if (name === CMD.actions) return (args as { appIds: string[] }).appIds.map(id => id === gamma.id ? 'apk' : null);
+    return fallback(name, args);
+  });
+  detail = async id => detailOf(id, { action: 'export' });
+  render(<App />);
+  await screen.findByText('精选');
+  const tags = (name: string) => within(main().getAllByRole('button', { name: `查看 ${name} 详情` })[0]).queryAllByText(/APK|仅下载/).map(node => node.textContent);
+  await waitFor(() => expect(tags('Gamma')).toEqual(['有适用 APK']));
+  expect(tags('Delta')).toEqual([]);
+  tap('查看 Delta 详情');
+  await main().findByText('delta 中文');
+  await back();
+  await waitFor(() => expect(tags('Delta')).toEqual(['仅下载']));
+  expect(tags('Gamma')).toEqual(['有适用 APK']);
+});
+
+it('reads related projects again once the detail is stored, and after a failure', async () => {
+  let known = false;
+  let broken = true;
+  detail = async (id, mode) => {
+    if (mode === 'cached') return detailOf(id, { status: 'uncached', version: null, files: null, cached_at: null });
+    known = true;
+    return detailOf(id, { cached_at: 7 });
+  };
+  similar = async id => {
+    if (broken && known) throw 'similar_failed';
+    return { target_id: id, items: known ? [{ ...beta, reasons: [{ kind: 'owner', owner: 'org' }] }] : [] };
+  };
+  show(wild);
+  render(<App />);
+  await main().findByText('未能读取相似项目');
+  broken = false;
+  tap('重试 相似开源项目');
+  await main().findByRole('button', { name: '查看 Beta 详情' });
+  expect(main().queryByText('未能读取相似项目')).toBeNull();
+});
+
+it('says when recent views could not be read and reads them again', async () => {
+  const fallback = call.getMockImplementation()!;
+  let broken = true;
+  recent = [beta];
+  call.mockImplementation(async (name, args) => {
+    if (name === CMD.recentViews && broken) throw 'catalog_failed';
+    return fallback(name, args);
+  });
+  render(<App />);
+  await main().findByText('未能读取最近浏览');
+  broken = false;
+  tap('重试 继续查看');
+  const section = within(await main().findByRole('region', { name: '继续查看' }));
+  broken = true;
+  fireEvent.click(section.getByRole('button', { name: '清空浏览记录' }));
+  await section.findByText('未能清空浏览记录，请重试');
+  expect(section.getByText('Beta')).toBeTruthy();
+});
+
+it.each(['page', 'download task'])('leaves only the coordinates of a project outside the catalog after sign-out, opened from a %s', async from => {
+  const secret: CatalogRow = { ...wild, name: 'Secret name', description: 'Secret words' };
+  const fallback = call.getMockImplementation()!;
+  let generation = 1;
+  call.mockImplementation(async (name, args) => {
+    if (name === CMD.account) return { status: generation === 1 ? 'signed_in' : 'anonymous', generation, attempt: 0, flow: 'idle',
+      user: generation === 1 ? { login: 'fixture-alice', avatar_url: '', has_list_scope: true, has_org_scope: true, is_expired: false } : null };
+    if (name === CMD.startup) return { capabilities, generation: 1, apps: [alpha, secret] };
+    if (name === CMD.downloads) return { revision: 1, tasks: [{ attempt_id: 'd1', app_id: wild.id, app_name: 'Secret name', selection_key: 'k', status: 'failed',
+      release_repo: wild.id, version: 'v1', file_name: 'a.apk', package_name: 'x.wild', received: 0, total: 1, sha256: null, digest: 'unavailable', reason: null, facts: null }] };
+    return fallback(name, args);
+  });
+  detail = async id => {
+    if (generation > 1) throw 'unavailable';
+    return detailOf(id, { description: 'Secret words', version: 'v-secret', changelog: 'Secret notes' });
+  };
+  readme = async id => generation > 1 ? { ...text('wild'), app_id: id, variants: [], unchecked: true } : { ...text('wild'), app_id: id };
+  if (from === 'page') {
+    history.replaceState({ tab: 'discover', app: secret, reader: 1 }, '');
+    render(<App />);
+  } else {
+    history.replaceState({ tab: 'mine', downloads: true }, '');
+    render(<App />);
+    fireEvent.click(await main().findByRole('button', { name: '查看详情' }));
+  }
+  await main().findByText('Secret notes');
+  await main().findByText('wild 中文');
+  generation = 2;
+  await act(async () => { window.dispatchEvent(new Event('yezi://account-changed')); });
+  await waitFor(() => expect(main().queryByText(/Secret|v-secret|wild 中文/)).toBeNull());
+  expect(main().getByRole('heading', { name: 'wild' })).toBeTruthy();
+  expect(JSON.stringify(history.state)).not.toContain('Secret');
 });

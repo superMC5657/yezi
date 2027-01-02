@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     github::models::{GitHubAssetResponse, GitHubReleaseResponse},
-    models::ApkChecksum,
+    models::AssetChecksum,
 };
 use std::collections::{BTreeMap, HashMap};
 use yezi_net::client_registry::{configured, PoolKind};
@@ -28,15 +28,15 @@ impl Evidence {
         }
     }
 
-    fn verdict(&self) -> ApkChecksum {
+    fn verdict(&self) -> AssetChecksum {
         if self.conflict {
-            ApkChecksum::Conflict
+            AssetChecksum::Conflict
         } else if self.unavailable {
-            ApkChecksum::Unavailable
+            AssetChecksum::Unavailable
         } else if self.digest.is_some() {
-            ApkChecksum::Available
+            AssetChecksum::Available
         } else {
-            ApkChecksum::Absent
+            AssetChecksum::Absent
         }
     }
 }
@@ -88,19 +88,19 @@ pub(in crate::github::detail_fetch) async fn fetch_apk_checksums(
     release: &GitHubReleaseResponse,
     repo: &str,
     host: TargetHost,
-) -> (HashMap<String, String>, BTreeMap<String, ApkChecksum>) {
+) -> (HashMap<String, String>, BTreeMap<String, AssetChecksum>) {
     fetch_checksums(release, repo, host, |name| {
         name.to_ascii_lowercase().ends_with(".apk")
     })
     .await
 }
 
-/// 单个附件的官方摘要依据，规则与 APK 相同。校验清单按附件自身的系统筛选。
+/// 单个构建资产的官方摘要依据，规则与 APK 相同。校验清单按资产自身的系统筛选。
 pub async fn file_checksum(
     release: &GitHubReleaseResponse,
     repo: &str,
     name: &str,
-) -> (Option<String>, ApkChecksum) {
+) -> (Option<String>, AssetChecksum) {
     let os = yezi_assets::classify_single(name).os;
     let host = TargetHost::new(
         if os == yezi_assets::DetectedOs::NonDesktop {
@@ -114,7 +114,7 @@ pub async fn file_checksum(
     let verdict = verdicts
         .get(name)
         .copied()
-        .unwrap_or(ApkChecksum::Unavailable);
+        .unwrap_or(AssetChecksum::Unavailable);
     (hashes.remove(name), verdict)
 }
 
@@ -123,7 +123,7 @@ async fn fetch_checksums(
     repo: &str,
     host: TargetHost,
     wanted: impl Fn(&str) -> bool,
-) -> (HashMap<String, String>, BTreeMap<String, ApkChecksum>) {
+) -> (HashMap<String, String>, BTreeMap<String, AssetChecksum>) {
     let mut evidence = BTreeMap::<&str, Evidence>::new();
     let mut candidates = Vec::new();
     for asset in &release.assets {
@@ -207,7 +207,7 @@ async fn fetch_checksums(
     let mut verdicts = BTreeMap::new();
     for (name, facts) in evidence {
         let verdict = facts.verdict();
-        if let Some(hash) = facts.digest.filter(|_| verdict == ApkChecksum::Available) {
+        if let Some(hash) = facts.digest.filter(|_| verdict == AssetChecksum::Available) {
             hashes.insert(name.to_owned(), hash);
         }
         verdicts.insert(name.to_owned(), verdict);
@@ -218,7 +218,7 @@ async fn fetch_checksums(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::ApkChecksum::*;
+    use crate::models::AssetChecksum::*;
     use serde_json::json;
     use yezi_assets::{DetectedArch, DetectedOs};
     use yezi_net::test_support::{serve, Reply};

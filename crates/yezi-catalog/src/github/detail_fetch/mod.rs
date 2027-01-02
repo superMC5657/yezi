@@ -12,6 +12,7 @@ use crate::models::{AppCore, AppDetail};
 use crate::repositories::EtagWrite;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
 use std::collections::HashMap;
+use yezi_model::FetchFailure;
 
 use checksum::fetch_checksum_table;
 #[cfg(test)]
@@ -282,7 +283,7 @@ fn reuse_304_cached(
             .as_ref()
             .is_none_or(|m| {
                 m.values()
-                    .any(|value| matches!(value, crate::models::ApkChecksum::Unavailable))
+                    .any(|value| matches!(value, crate::models::AssetChecksum::Unavailable))
             })
     {
         return None;
@@ -779,7 +780,7 @@ impl CatalogService {
         token: Option<&str>,
         api_base: Option<&str>,
         host: yezi_assets::TargetHost,
-    ) -> Result<DetailFetchOutput, String> {
+    ) -> Result<DetailFetchOutput, FetchFailure> {
         let mut diag = DetailFetchDiag::default();
         let checksum_host = checksum_host_stamp(host);
         let DetailIdentity {
@@ -829,6 +830,7 @@ impl CatalogService {
         }
         diag.steps.push(rel_diag.step_label("rel"));
         diag.steps.push(repo_diag.step_label("repo"));
+        let release_failure = crate::github::http::failure_kind(&rel_diag);
         diag.rate_summary = rel_diag.rate_summary.or(repo_diag.rate_summary);
 
         // get_with_etag_diag 已做限流上报。
@@ -863,12 +865,16 @@ impl CatalogService {
             )
             .await
         } else {
-            false
+            Ok(false)
         };
-        if prefetch.require_release_status && !valid && !empty {
+        if prefetch.require_release_status && !valid && empty != Ok(true) {
             // 交给详情仓储回退同一来源的过期行，不用目录默认版本覆盖它。
-            return Err("暂时无法获取发布信息".into());
+            return Err(FetchFailure::new(
+                empty.err().unwrap_or(release_failure),
+                "暂时无法获取发布信息",
+            ));
         }
+        let empty = empty == Ok(true);
         let unavailable = split && !valid && !empty;
         let release_outcome = if partial || (raw.is_some() && !valid) {
             EtagGetOutcome::Failed

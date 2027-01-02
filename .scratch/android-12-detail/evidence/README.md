@@ -10,7 +10,7 @@
 | --- | --- |
 | `23b8fa61` | README 读取失败的原因，任一发布文件与同版校验清单的核对 |
 | `bad4286b` | 核心提供 README 页、发布文件清单、文件导出和最近浏览清空，GPUI 改用核心的清空规则 |
-| `e2687220` | 移动命令、Kotlin 导出与系统交付，能力快照增加 `export_files`、`links`、`clipboard` |
+| `e2687220` | 移动命令、Kotlin 导出与系统交付，能力快照增加 `export_files`、`open_links`、`clipboard` |
 | `cf0e8d54` `334ab436` | README 渲染、图片回填和正文准备由 Tauri 与移动壳共用 |
 | `0ba806e3` `f1f575d4` | 移动详情页、README、图片预览、构建文件、相似项目、继续查看和测试 |
 | `28907cb4` | 写出文件时按钮写明取消保存 |
@@ -33,7 +33,7 @@
 | `open_url` | 外链校验 `validate_external_http_url` 在 yezi-model | `hand_off` |
 | `cached_card_actions`、`download_asset` | [files](../../../crates/yezi-core/src/services/catalog_detail/browse/files.rs) 与 [file_export](../../../crates/yezi-core/src/services/file_export.rs)，复用 05 的传输 | `file_exports`、`start_file_export`、`save_file_export`、`cancel_file_export` |
 
-导出与安装使用各自的命令、键、私有目录和 FileProvider 授权。导出键不能选中 APK，APK 选择键也不能开始导出。
+导出与安装使用各自的命令、键和私有目录，导出写入用户选择的文档，安装使用系统安装会话。导出键不能选中 APK，APK 选择键也不能开始导出。
 
 ## 与规格的差别
 
@@ -47,7 +47,7 @@
 
 - **13** 开发者一行只打开托管源主页。作者页和关注从「项目信息」的开发者一行接入。README 之外没有账号动作的占位按钮。
 - **18** 后台下载、断点和存储管理接入 `file_export` 与 `apk_download` 的任务快照。
-- **19** 分享从详情标题区接入，可沿用 `hand_off` 的能力核对。11-01 第四条中的分享仍待 19 复验。
+- **19** 分享从详情操作区接入，可沿用 `hand_off` 的能力核对。11-01 第四条中的分享仍待 19 复验。
 - **15** 「收录状态」一行保持不变。
 
 ## 剩余限制

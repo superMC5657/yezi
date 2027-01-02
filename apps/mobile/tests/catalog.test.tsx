@@ -364,7 +364,7 @@ it('retains a usable local summary when the first online detail request times ou
   await act(async () => { render(<App />); });
   await act(async () => { tap('查看 LocalSend 详情'); });
   await act(() => vi.advanceTimersByTimeAsync(32_001));
-  expect(main().getByText(/发布信息请求失败，显示本地概要/)).toBeTruthy();
+  expect(main().getByText('发布信息请求失败：读取超时。显示本地概要')).toBeTruthy();
   expect(main().getByText(local.description)).toBeTruthy();
   expect(main().getByText(release.release_repo)).toBeTruthy();
   await act(async () => { tap('刷新详情'); });

@@ -3,10 +3,12 @@ use futures_util::future::BoxFuture;
 use super::coord::ForgeType;
 use super::http::{api_headers, AuthScheme, JSON_ACCEPT_VALUE};
 use super::provider::{
-    extract_license_value, parse_assets, ForgeProvider, ForgeReleaseInfo, ForgeRepoInfo,
+    extract_license_value, parse_assets, refused, request_failure, ForgeProvider, ForgeReleaseInfo,
+    ForgeRepoInfo,
 };
 use crate::executor::{HttpExecutor, HttpRequestSpec};
 use serde::Deserialize;
+use yezi_model::FetchFailure;
 
 pub struct GitLabProvider;
 
@@ -45,7 +47,7 @@ impl ForgeProvider for GitLabProvider {
         owner: &'a str,
         repo: &'a str,
         token: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<ForgeRepoInfo, String>> {
+    ) -> BoxFuture<'a, Result<ForgeRepoInfo, FetchFailure>> {
         Box::pin(async move {
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Bearer);
 
@@ -57,10 +59,13 @@ impl ForgeProvider for GitLabProvider {
             let resp = HttpExecutor::get(spec, &url, &headers)
                 .await
                 .result
-                .map_err(|e| e.to_string())?;
+                .map_err(request_failure)?;
 
             if !resp.status().is_success() {
-                return Err(format!("GitLab API 响应失败: HTTP {}", resp.status()));
+                return Err(refused(
+                    &resp,
+                    format!("GitLab API 响应失败: HTTP {}", resp.status()),
+                ));
             }
 
             #[derive(Deserialize)]
@@ -122,7 +127,7 @@ impl ForgeProvider for GitLabProvider {
         owner: &'a str,
         repo: &'a str,
         token: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<ForgeReleaseInfo, String>> {
+    ) -> BoxFuture<'a, Result<ForgeReleaseInfo, FetchFailure>> {
         Box::pin(async move {
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Bearer);
 
@@ -156,7 +161,7 @@ impl ForgeProvider for GitLabProvider {
             let resp = HttpExecutor::get(spec, &latest_url, &headers)
                 .await
                 .result
-                .map_err(|e| e.to_string())?;
+                .map_err(request_failure)?;
 
             let release: GitLabReleasePayload = if resp.status().is_success() {
                 resp.json().map_err(|e| e.to_string())?
@@ -166,11 +171,11 @@ impl ForgeProvider for GitLabProvider {
                 let list_resp = HttpExecutor::get(spec, &list_url, &headers)
                     .await
                     .result
-                    .map_err(|e| e.to_string())?;
+                    .map_err(request_failure)?;
                 if !list_resp.status().is_success() {
-                    return Err(format!(
-                        "获取 GitLab Release 失败: HTTP {}",
-                        list_resp.status()
+                    return Err(refused(
+                        &list_resp,
+                        format!("获取 GitLab Release 失败: HTTP {}", list_resp.status()),
                     ));
                 }
                 let list: Vec<GitLabReleasePayload> =

@@ -2,6 +2,7 @@ import { createContext } from 'react';
 import { notifyToast } from '../../tauri/src/useToasts';
 import type { PreparedReadme } from '../../tauri/src/services/api/catalog';
 import { CMD, tauriInvoke, type Capabilities, type CatalogRow } from './commands';
+import type { FetchError } from './discover';
 import { t } from './i18n';
 
 export type Reason = { kind: 'owner'; owner: string } | { kind: 'keywords'; tokens: string[] }
@@ -17,14 +18,19 @@ export interface IconChoice {
   can_cycle: boolean;
 }
 
+/** `cached` never uses the network, `normal` may look for a first source, `next` moves on to another one. */
+export type IconRead = 'cached' | 'normal' | 'next';
+
 export interface ReadmePage {
   app_id: string;
   owner: string;
   repo: string;
   host: string;
-  variants: { lang: string; path: string; markdown: string }[];
-  cached_at: number | null;
-  failure: 'network' | 'timeout' | 'rate-limited' | 'unavailable' | null;
+  /** `read_at` is missing in copies stored by earlier versions. */
+  variants: { lang: string; path: string; markdown: string; read_at?: number }[];
+  /** Languages that were not read this time and show the copy on this device. */
+  kept: string[];
+  failure: FetchError | null;
   /** Not asked online yet, so an empty page does not mean there is no README. */
   unchecked: boolean;
 }
@@ -34,7 +40,8 @@ export const project = {
   recent: (change?: { open: string } | 'clear') =>
     tauriInvoke<CatalogRow[]>(CMD.recentViews, 10_000, change && { change }),
   confirmedIcons: (appIds: string[]) => tauriInvoke<(string | null)[]>(CMD.confirmedIcons, 10_000, { appIds }),
-  iconSource: (appId: string, next: boolean) => tauriInvoke<IconChoice>(CMD.iconSource, 22_000, { appId, next }),
+  iconSource: (appId: string, mode: IconRead) =>
+    tauriInvoke<IconChoice>(CMD.iconSource, mode === 'cached' ? 10_000 : 22_000, { appId, mode }),
   readme: (appId: string, mode: 'cached' | 'normal' | 'refresh') =>
     tauriInvoke<ReadmePage>(CMD.readme, mode === 'cached' ? 10_000 : 34_000, { appId, mode }),
   prepareReadme: (markdown: string, owner: string, repo: string, forgeHost: string, dark: boolean) =>

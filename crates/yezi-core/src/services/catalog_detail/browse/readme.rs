@@ -12,8 +12,8 @@ pub struct ReadmePage {
     pub repo: String,
     pub host: String,
     pub variants: Vec<ReadmeVariant>,
-    /// 本机正文的保存时间。正文刚从网络读到时没有。
-    pub cached_at: Option<i64>,
+    /// 本次没有读到、仍显示本机正文的语言。各语言的读取时间见 [`ReadmeVariant::read_at`]。
+    pub kept: Vec<String>,
     /// 本次没有读到或没有读全的原因。两者皆空表示仓库没有 README。
     pub failure: Option<FetchErrorKind>,
     /// 尚未联网确认，不能据此判断仓库没有 README。
@@ -54,7 +54,7 @@ pub(super) async fn read_from(
         owner,
         repo,
         variants: Vec::new(),
-        cached_at: None,
+        kept: Vec::new(),
         failure: None,
         unchecked: mode == BrowseMode::Cached,
     };
@@ -79,15 +79,17 @@ pub(super) async fn read_from(
             return Ok(page);
         }
     }
-    if let Some((stored, cached_at)) = detail_service::cached_readme(state, &page.app_id)? {
+    if let Some(stored) = detail_service::cached_readme(state, &page.app_id)? {
         // 新读到的语言优先，缺失的语言用本机正文补齐。
         let fresh = !page.variants.is_empty();
         for variant in stored {
             if page.variants.iter().all(|row| row.lang != variant.lang)
                 && !(fresh && variant.lang.is_empty())
             {
+                if page.failure.is_some() {
+                    page.kept.push(variant.lang.clone());
+                }
                 page.variants.push(variant);
-                page.cached_at = cached_at;
             }
         }
         page.variants.sort_by(|a, b| b.lang.cmp(&a.lang));

@@ -45,5 +45,5 @@ export function useReadme({ id, online, refreshes, revision, stamp }: {
 /** Text already on screen outlives an answer that could not read any. */
 function keep(shown: ReadmePage | undefined, next: ReadmePage): ReadmePage {
   if (!shown?.variants.length || next.variants.length || !next.failure && !next.unchecked) return next;
-  return { ...next, variants: shown.variants, cached_at: shown.cached_at };
+  return { ...next, variants: shown.variants, kept: shown.variants.map(row => row.lang) };
 }

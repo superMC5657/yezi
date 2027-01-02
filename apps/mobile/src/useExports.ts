@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { CMD, tauriInvoke } from './commands';
-import { newAttempt, useApkSnapshot } from './useApkSnapshot';
+import { newAttempt, useTaskSnapshot } from './useTaskSnapshot';
 
 /** One release file on its way to a place the user picks. Unrelated to APK downloads and installs. */
 export interface ExportTask {
@@ -26,7 +26,7 @@ const working = (task: ExportTask) => task.status === 'downloading' || task.stat
 
 export function useExports(ready: boolean) {
   const { snapshot: state, writeSnapshot, readFailed, reload } =
-    useApkSnapshot(ready, snapshot, row => row.tasks.some(working), 'yezi://exports-changed');
+    useTaskSnapshot(ready, snapshot, row => row.tasks.some(working), 'yezi://exports-changed');
   const [pending, setPending] = useState(new Set<string>());
   const writing = useRef(new Set<string>());
   const [errors, setErrors] = useState(new Map<string, unknown>());
@@ -58,9 +58,9 @@ export function useExports(ready: boolean) {
         request: { appId, fileKey, attemptId: newAttempt(), previousAttemptId: previous?.attempt_id ?? null },
       }));
     },
-    // Saving waits for the user, so stopping it must not wait for that call.
+    // Saving waits for the user, so stopping it must not wait for that call. It keeps the file, unlike a discard.
     cancel: (task: ExportTask) => write('cancel:' + task.attempt_id, () =>
-      tauriInvoke<Snapshot>(CMD.cancelExport, 12_000, { request: { attemptId: task.attempt_id } })),
+      tauriInvoke<Snapshot>(task.status === 'saving' ? CMD.stopSaving : CMD.cancelExport, 12_000, { request: { attemptId: task.attempt_id } })),
     save: (task: ExportTask) => write(task.file_key, () =>
       tauriInvoke<Snapshot>(CMD.saveExport, null, { request: { attemptId: task.attempt_id } })),
   };

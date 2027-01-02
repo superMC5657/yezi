@@ -670,6 +670,21 @@ fn restore_cycle_hit(
     }
 }
 
+/// 记录对应的展示来源和地址。
+fn shown_source(cycle: &crate::db::AppIconCycle) -> (i32, String) {
+    let level = if !cycle.is_cataloged && cycle.level == 1 {
+        first_available_level(cycle).unwrap_or(2)
+    } else {
+        cycle.level
+    };
+    let url = cycle
+        .url_for_level(level)
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or(&cycle.selected_url)
+        .to_string();
+    (level, url)
+}
+
 async fn restore_existing_cycle(
     state: &dyn CatalogHost,
     cycle: crate::db::AppIconCycle,
@@ -681,16 +696,7 @@ async fn restore_existing_cycle(
         return Ok(empty_cycle_result(is_cataloged));
     }
 
-    let lvl = if !cycle.is_cataloged && cycle.level == 1 {
-        first_available_level(&cycle).unwrap_or(2)
-    } else {
-        cycle.level
-    };
-    let remote_url = cycle
-        .url_for_level(lvl)
-        .filter(|u| !u.trim().is_empty())
-        .unwrap_or(&cycle.selected_url)
-        .to_string();
+    let (lvl, remote_url) = shown_source(&cycle);
 
     let inferred_ext = infer_ext_from_url(&remote_url).unwrap_or("png");
 
@@ -862,6 +868,20 @@ async fn probe_uncataloged_first_cycle(
         let _ = db.upsert_icon_cycle(&temp_cycle);
     }
     Ok(cycle_result(lvl, None, remote_url, false))
+}
+
+/// 本机记录的图标来源，不读图片也不联网。尚未确定来源时为 `None`。
+pub fn saved_icon_source(
+    state: &dyn CatalogHost,
+    app_id: &str,
+) -> crate::AppResult<Option<IconCycleResult>> {
+    let (id, _) = resolve_icon_coord(app_id)?;
+    let is_cataloged = state.catalog().get_catalog_item(&id).is_some();
+    let cycle = state.db()?.get_icon_cycle(&id)?;
+    Ok(cycle.map(|cycle| {
+        let (level, url) = shown_source(&cycle);
+        cycle_result(level, None, url, is_cataloged)
+    }))
 }
 
 /// 恢复或探测应用当前图标轮换态（收录应用恒 L1 官方图）。

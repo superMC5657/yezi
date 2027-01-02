@@ -1,8 +1,10 @@
-import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { CircleAlert, LoaderCircle, Package, WifiOff, X } from 'lucide-react';
 import { ModalShell } from '../../tauri/src/components/ModalShell';
 import { getInitials } from '../../tauri/src/components/appInitials';
+import { useActions } from './actions';
 import { chooseIcon, deferIcon, onlineIcon, storedIcon, useChosenIcon } from './icons';
+import { Revision } from './revision';
 import type { CatalogRow } from './commands';
 import { t, shared, description } from './i18n';
 
@@ -41,14 +43,11 @@ export function Dialog({ title, children, footer }: { title: string; children: R
   </ModalShell>;
 }
 
-// Catalog invalidations can change an icon without changing the application ID.
-export const IconRevision = createContext(0);
-
 export function AppIcon({ app, online, size = 'md' }: {
   app: CatalogRow; online: boolean; size?: 'sm' | 'md' | 'lg' | 'hero';
 }) {
   const frame = useRef<HTMLSpanElement>(null);
-  const revision = useContext(IconRevision);
+  const revision = useContext(Revision);
   const source = revision + ':' + app.source + ':' + app.id;
   const chosen = useChosenIcon(revision + ':' + app.id);
   const [image, setImage] = useState<{ source: string; url: string; online: boolean }>();
@@ -113,19 +112,21 @@ export function AppList({ apps, open, online, recent, featured, note, label }: {
   note?: (app: CatalogRow) => ReactNode; label?: string;
 }) {
   const scope = useId();
+  const actionOf = useActions(apps.map(app => app.id));
   return <ul aria-label={label} className={featured ? 'card-grid card-grid-compact featured-card-grid' : undefined}>{apps.map(app => {
     const tag = sourceTag(app);
     const extra = note?.(app);
+    const action = actionOf(app.id);
     const text = recent && app.released_at
       ? [app.released_at, app.latest_version].filter(Boolean).join(' · ') : summary(app);
     // The label hides the content of the button, so the facts next to the name are read as its description.
-    const facts = { id: `${scope}id-${app.id}`, note: `${scope}note-${app.id}`, tag: `${scope}tag-${app.id}` };
+    const facts = { id: `${scope}id-${app.id}`, note: `${scope}note-${app.id}`, tag: `${scope}tag-${app.id}`, action: `${scope}action-${app.id}` };
     // Names outside the catalog are not unique, so the owner is part of the row.
     const wild = app.cataloged === false;
     return (
       <li key={app.id}>
         <button className="app-card" onClick={() => open(app)} aria-label={t(`查看 ${app.name} 详情`, `View details for ${app.name}`)}
-          aria-describedby={[wild && facts.id, extra && facts.note, tag && facts.tag].filter(Boolean).join(' ') || undefined}>
+          aria-describedby={[wild && facts.id, extra && facts.note, tag && facts.tag, action && facts.action].filter(Boolean).join(' ') || undefined}>
           <AppIcon app={app} online={online} />
           <span className="app-meta">
             <span className="app-name">{app.name}</span>
@@ -133,7 +134,11 @@ export function AppList({ apps, open, online, recent, featured, note, label }: {
             {text && <span className="summary">{text}</span>}
             {extra && <span className="row-note" id={facts.note}>{extra}</span>}
           </span>
-          {tag && <span className="status-tag" id={facts.tag}>{tag}</span>}
+          {(tag || action) && <span className="row-tags">
+            {tag && <span className="status-tag" id={facts.tag}>{tag}</span>}
+            {action && <span className="status-tag" id={facts.action}>
+              {action === 'apk' ? t('有适用 APK', 'APK available') : t('仅下载', 'Download only')}</span>}
+          </span>}
         </button>
       </li>
     );

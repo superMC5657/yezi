@@ -92,12 +92,14 @@ export function HomePage({ startup, recent, open, discover }: {
       : apps.length
         ? <AppList apps={apps} open={open} online={!offline} />
         : <p>{label ? t(`本地目录中暂无 ${label} 应用`, `No ${label} apps in the local catalog`) : t('本地目录暂无应用', 'No apps in the local catalog')}</p>)}
+    {recent.failed === 'read' && <Notice retry={recent.reload} subject={shared('featured', 'recent')}>
+      {t('未能读取最近浏览', 'Couldn\'t load recent views')}</Notice>}
     {!!recent.apps.length && <section aria-label={shared('featured', 'recent')}>
       <div className="section-heading">
         <h3>{shared('featured', 'recent')}</h3>
         <button className="btn-fluent btn-ghost" onClick={recent.clear}>{shared('featured', 'clear_recent')}</button>
       </div>
-      {recent.failed && <Notice>{t('未能清空浏览记录，请重试', 'Couldn\'t clear the recent views. Try again.')}</Notice>}
+      {recent.failed === 'clear' && <Notice>{t('未能清空浏览记录，请重试', 'Couldn\'t clear the recent views. Try again.')}</Notice>}
       <AppList apps={recent.apps} open={open} online={!offline} />
     </section>}
     {page && <>

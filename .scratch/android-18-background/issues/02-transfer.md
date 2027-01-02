@@ -8,6 +8,8 @@ Status: needs-triage
 
 将用户主动开始的长下载交给符合系统要求的调度器。持久化必要进度和来源，重建时检查响应范围、文件长度与版本依据，不可信则安全重下。
 
+APK 下载与[文件导出](../../android-12-detail/issues/03-files.md)共用同一段传输，取消、失败或重启后都从头下载。断点和调度对两者同时生效，任务标识与快照分别沿用 `apk_downloads` 和 `file_exports`。
+
 界面验收遵循[本步移动界面](../spec.md#移动界面)，证据按[功能对照表](../../android-client/coverage.md#移动界面证据)记录。
 
 ## 验收

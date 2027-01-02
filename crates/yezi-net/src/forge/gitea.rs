@@ -3,10 +3,12 @@ use futures_util::future::BoxFuture;
 use super::coord::ForgeType;
 use super::http::{api_headers, AuthScheme, JSON_ACCEPT_VALUE};
 use super::provider::{
-    extract_license_value, parse_assets, ForgeProvider, ForgeReleaseInfo, ForgeRepoInfo,
+    extract_license_value, parse_assets, refused, request_failure, ForgeProvider, ForgeReleaseInfo,
+    ForgeRepoInfo,
 };
 use crate::executor::{HttpExecutor, HttpRequestSpec};
 use serde::Deserialize;
+use yezi_model::FetchFailure;
 
 pub struct GiteaProvider {
     pub forge_type: ForgeType,
@@ -53,7 +55,7 @@ impl ForgeProvider for GiteaProvider {
         owner: &'a str,
         repo: &'a str,
         token: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<ForgeRepoInfo, String>> {
+    ) -> BoxFuture<'a, Result<ForgeRepoInfo, FetchFailure>> {
         Box::pin(async move {
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Token);
 
@@ -66,12 +68,12 @@ impl ForgeProvider for GiteaProvider {
             let resp = HttpExecutor::get(spec, &url, &headers)
                 .await
                 .result
-                .map_err(|e| e.to_string())?;
+                .map_err(request_failure)?;
 
             if !resp.status().is_success() {
-                return Err(format!(
-                    "Gitea/Codeberg API 响应失败: HTTP {}",
-                    resp.status()
+                return Err(refused(
+                    &resp,
+                    format!("Gitea/Codeberg API 响应失败: HTTP {}", resp.status()),
                 ));
             }
 
@@ -130,7 +132,7 @@ impl ForgeProvider for GiteaProvider {
         owner: &'a str,
         repo: &'a str,
         token: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<ForgeReleaseInfo, String>> {
+    ) -> BoxFuture<'a, Result<ForgeReleaseInfo, FetchFailure>> {
         Box::pin(async move {
             let headers = api_headers(JSON_ACCEPT_VALUE, token, AuthScheme::Token);
 
@@ -142,12 +144,12 @@ impl ForgeProvider for GiteaProvider {
             let resp = HttpExecutor::get(spec, &url, &headers)
                 .await
                 .result
-                .map_err(|e| e.to_string())?;
+                .map_err(request_failure)?;
 
             if !resp.status().is_success() {
-                return Err(format!(
-                    "获取 Gitea/Codeberg Release 失败: HTTP {}",
-                    resp.status()
+                return Err(refused(
+                    &resp,
+                    format!("获取 Gitea/Codeberg Release 失败: HTTP {}", resp.status()),
                 ));
             }
 

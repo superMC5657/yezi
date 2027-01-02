@@ -404,6 +404,7 @@ fn revoke_oauth_session_clears_readme_variants_memo_on_logout_and_401() {
         lang: "en-US".to_string(),
         path: "README.md".to_string(),
         markdown: "# Private Secret".to_string(),
+        read_at: None,
     }];
 
     for reason in [RevokeReason::ManualLogout, RevokeReason::AuthExpired401] {

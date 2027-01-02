@@ -112,19 +112,29 @@ python -B apps/mobile/tests/check_apk.py "$dir/test-4005.apk" arm64-v8a x86_64 -
 
 | 命令 | 内容 |
 | --- | --- |
-| `browse_detail` | 增加 `project`（开发者、托管源、主页、协议、统计、收录标记）和 `files`（当前发布的全部文件、大小、平台、架构和校验依据，不含下载地址）。`incomplete` 表示刷新后才能导出，`moved_to` 表示发布仓已转移，刷新无效 |
+| `browse_detail` | 增加 `project`（开发者、托管源、主页、协议、统计、收录标记）和 `files`（当前发布的全部文件、大小、平台、架构和校验依据，不含下载地址）。`incomplete` 表示刷新后才能导出，`moved_to` 表示发布仓已转移，`private` 表示私有仓，后两种刷新无效。`action` 是当前发布可做的事：`apk` 有适用安装包，`export` 只能导出。联网失败时 `failure` 给出原因，其余字段仍是本机副本 |
+| `app_actions` | 按顺序返回每行的 `action`，与详情用同一规则，每批至多 128 项。只读本机有效期内的详情，不联网。没有详情、已过期或私有的项目返回空 |
 | `similar_apps` / `recent_views` | 相似项目与理由。最近浏览的读取、记录和清空，每次返回整份列表 |
-| `confirmed_icons` / `icon_source` | 批量读取已确认图标，每批至多 48 项。读取或更换未收录项目的图标来源 |
-| `readme_page` | `cached` 只读本地，`normal` 与 `refresh` 联网。更新失败时保留旧正文、保存时间和原因：`network`、`timeout`、`rate-limited`、`unavailable` |
+| `confirmed_icons` / `icon_source` | 批量读取已确认图标，每批至多 48 项。未收录项目的图标来源，`mode` 取值 `cached`（只读本机，离线和「我的」也可用）、`normal`（可联网找到第一个来源）、`next`（换下一个） |
+| `readme_page` | `cached` 只读本地，`normal` 与 `refresh` 联网。每种语言带各自的读取时间 `read_at`。没读全时以 `kept` 列出沿用本机副本的语言，并给出与上节相同的失败原因。没读全的正文不写入缓存 |
 | `prepare_readme` / `readme_image` | 正文准备不联网。图片经核心缓存后以 `data:` 返回，请求不带访问令牌，WebView 不直接连接图片主机 |
 | `hand_off` | 把网页链接、文本或 PNG 交给系统，返回系统是否接受。只接受 http 和 https 地址 |
-| `file_exports`、`start_file_export`、`save_file_export`、`cancel_file_export` | 下载到私有目录并核对摘要，再写入系统选择器给出的文档 |
+| `file_exports`、`start_file_export`、`save_file_export` | 下载到私有目录并核对摘要，再写入系统选择器给出的文档 |
+| `stop_saving_export`、`cancel_file_export` | 前者停止正在进行的保存，文件回到待保存。后者取消下载或丢弃文件，对保存中的任务无效 |
 
-正文在 WebView 内净化后渲染，脚本和内联事件都不保留，章节锚点在页内跳转，其他链接只经 `hand_off` 打开。README 渲染与图片回填由 [readmeRender](../../apps/tauri/src/components/AppDetailModal/readmeRender.ts) 提供，桌面与移动端共用。
+正文在 WebView 内净化后渲染，脚本和内联事件都不保留，章节锚点在页内跳转，其他链接只经 `hand_off` 打开。[readmeRender](../../apps/tauri/src/components/AppDetailModal/readmeRender.ts) 负责渲染，[markdownImages](../../apps/tauri/src/services/markdownImages.ts) 负责图片回填，Tauri 桌面端与移动端共用。正文里的图片地址可以是 http 或局域网主机，请求不带凭据，与桌面相同。
 
-导出与安装互相独立，命令、文件键、私有目录和 FileProvider 授权都不同。导出不写下载回执、安装会话和已装记录。取消选择器后任务回到待保存。目标不可写时删除本次新建的空文档，并可重新选择。摘要与发布方不符的文件立即删除。任务只属于本次运行，启动时清空私有目录。
+导出与安装互相独立，命令、文件键和私有目录都不同。导出写入用户在系统选择器中给出的文档，安装把文件交给 PackageInstaller 会话，两者都不经 FileProvider。FileProvider 只用于把复制的图片交给剪贴板。导出不写下载回执、安装会话和已装记录。
 
-能力快照的 `export_files`、`links`、`clipboard` 决定这些操作是否出现，命令入口再核对一次。浏览版可以导出，不能安装。模拟 iOS 只能阅读和查看文件。
+取消选择器后任务回到待保存。每次保存有自己的编号，停止保存只影响这一次，选择器尚未返回也有效。写入失败时，只有已经开始写入或确认大小为零的文档才会删除，大小未知的保留，避免误删用户原有的文件。摘要与发布方不符的文件立即删除。任务只属于本次运行，私有目录在首次读取任务时清空。发布变化后，旧版任务只能丢弃。
+
+私有仓库的文件不提供导出，因为下载不带访问令牌。发布仓已转移时，文件地址属于新仓，与收录坐标不符，按「构建资产取自有效发布仓的同一条 Release」（[CONTEXT.md](../../CONTEXT.md)、[ADR-0035](../adr/0035-unified-installer-and-inplace-update-engine.md)）拒绝，安装与导出相同。界面给出新坐标和发布页链接，收录清单更新后恢复。桌面的普通下载不做这项比对，可以直接下载。
+
+退出登录或换号后，未收录项目的详情、README、手动更换的图标和列表摘要只留仓库坐标，再重新读取。导出任务保留到本次运行结束，它们只来自公开仓库。
+
+「继续查看」的读取、记录和清空在移动端由核心一次完成。桌面两端沿用各自的编排和偏好写入，清空规则相同，GPUI 与移动端共用核心的掩码类型，Tauri 由 `recentViewsMask.ts` 实现。
+
+能力快照的 `export_files`、`open_links`、`clipboard` 决定这些操作是否出现，命令入口再核对一次。浏览版可以导出，不能安装。模拟 iOS 只能阅读和查看文件。
 
 在下面的浏览器命令后加 `--detail` 可重放详情、README、图片预览、构建文件、导出状态、深色、大字号和横屏。设备测试参考 [Android 12 验收记录](../../.scratch/android-12-detail/evidence/device.md)。用 `sendevent` 注入双指手势时，每个触点都要带压力值，并且不能与上一次相同，否则系统按悬停处理。
 

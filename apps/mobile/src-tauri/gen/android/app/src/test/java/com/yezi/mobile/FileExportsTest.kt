@@ -35,20 +35,38 @@ class FileExportsTest {
     }
 
     @Test
-    fun onlyRemovesDocumentsItCreatedOrAlreadyTruncated() {
-        assertTrue(shouldDiscard(started = false, existingSize = null))
+    fun onlyRemovesDocumentsKnownToBeEmptyOrAlreadyTruncated() {
+        assertFalse(shouldDiscard(started = false, existingSize = null))
         assertTrue(shouldDiscard(started = false, existingSize = 0))
         assertFalse(shouldDiscard(started = false, existingSize = 12))
         assertTrue(shouldDiscard(started = true, existingSize = 12))
     }
 
     @Test
+    fun stoppingASaveNeverStopsAnotherOne() {
+        val id = "a".repeat(32)
+        val saves = StoppedSaves()
+        val first = ExportTarget(id, "a", 1, 1)
+        val again = ExportTarget(id, "a", 1, 2)
+        val other = ExportTarget("b".repeat(32), "b", 1, 3)
+        // Stopped before the bridge saw the save, and while another file is being written.
+        saves.stop(first.attempt, first.save)
+        saves.stop(other.attempt, other.save)
+        assertTrue(saves.has(first))
+        assertTrue(saves.has(other))
+        assertFalse(saves.has(again))
+        saves.forget(other)
+        assertTrue(saves.has(first))
+        assertFalse(saves.has(other))
+    }
+
+    @Test
     fun requestsNameOneAttemptAndNeverAPath() {
         val id = "a".repeat(32)
-        assertEquals(id, ExportTarget(id, "Tool Setup.exe", 1).attempt)
+        assertEquals(id, ExportTarget(id, "Tool Setup.exe", 1, 1).attempt)
         for ((attempt, name) in listOf("../$id" to "a", "A".repeat(32) to "a", id to "../a", id to "a\\b", id to " ")) {
-            assertThrows(IllegalArgumentException::class.java) { ExportTarget(attempt, name, 1) }
+            assertThrows(IllegalArgumentException::class.java) { ExportTarget(attempt, name, 1, 1) }
         }
-        assertThrows(IllegalArgumentException::class.java) { ExportTarget(id, "a", 0) }
+        assertThrows(IllegalArgumentException::class.java) { ExportTarget(id, "a", 0, 1) }
     }
 }

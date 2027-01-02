@@ -10,6 +10,8 @@ Status: needs-triage
 
 桌面行为参照 `download_progress_snapshot`、`cancel_download`、`select_folder`、`show_file_in_folder`。
 
+[12-03](../../android-12-detail/issues/03-files.md) 的导出任务由核心 `file_export` 管理，只出现在详情的「构建文件」中，不在「下载任务」页。本票接入时需要改变三点：任务只保存在内存，重启后消失；私有目录在首次读取任务时清空，持久化后不能再整体清空；每次都由用户选择位置，没有默认目录和持久授权。旧版任务只能丢弃、私有仓不导出的规则保留。
+
 界面验收遵循[本步移动界面](../spec.md#移动界面)，证据按[功能对照表](../../android-client/coverage.md#移动界面证据)记录。
 
 ## 验收

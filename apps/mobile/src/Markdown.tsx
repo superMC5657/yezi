@@ -100,7 +100,8 @@ export function Markdown({ html, appId, online, openImage, body, children }: {
     event.preventDefault();
     const href = link.getAttribute('href') ?? '';
     if (href.startsWith('#')) jumpToReadme(event.currentTarget, href.slice(1));
-    else if (/^https?:\/\//i.test(href)) void openLink(href);
+    // The core accepts web pages only. Anything else, such as a mail address, is shown instead of doing nothing.
+    else if (href) void openLink(href);
   }
 
   return <>

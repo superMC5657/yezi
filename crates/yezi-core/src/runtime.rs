@@ -1238,6 +1238,7 @@ mod tests {
                         lang: "en-US".into(),
                         path: "README.md".into(),
                         markdown: label.into(),
+                        read_at: None
                     }],
                 )
                 .unwrap());

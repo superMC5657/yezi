@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { AppIcon, IconRevision } from '../src/components';
+import { AppIcon } from '../src/components';
 import { catalog } from '../src/catalog';
 import { chooseIcon } from '../src/icons';
 import { project } from '../src/project';
+import { Revision } from '../src/revision';
 
 const app = { id: 'org/example', name: 'SomeApp', description: '', source: 'remote' };
 const data = 'data:image/png;base64,AA==';
@@ -82,7 +83,7 @@ it('shares an in-flight lookup and discards its result after changing apps', asy
 
 it('isolates images, pending lookups and backoff when the same ID changes catalog source', async () => {
   const row = { ...app, id: 'org/changed' };
-  const tree = (revision: number) => <IconRevision value={revision}><AppIcon app={row} online /></IconRevision>;
+  const tree = (revision: number) => <Revision value={String(revision)}><AppIcon app={row} online /></Revision>;
   let finish!: (url: string) => void;
   icon.mockResolvedValueOnce(data).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
     .mockResolvedValueOnce(null).mockResolvedValueOnce(data);
@@ -136,8 +137,8 @@ it('applies a newly chosen source to every list showing the project, including i
   const view = render(<><AppIcon app={row} online={false} /><AppIcon app={{ ...row, source: 'unknown' }} online={false} />
     <AppIcon app={{ ...row, id: 'wild/other' }} online={false} /></>);
   await act(async () => {});
-  act(() => chooseIcon('0:wild/project', 'data:image/png;base64,AQ=='));
+  act(() => chooseIcon(':wild/project', 'data:image/png;base64,AQ=='));
   expect(Array.from(view.container.querySelectorAll('img'), image => image.src.slice(-4))).toEqual(['AQ==', 'AQ==']);
-  act(() => chooseIcon('0:wild/project', null));
+  act(() => chooseIcon(':wild/project', null));
   expect(view.container.querySelectorAll('img')).toHaveLength(0);
 });

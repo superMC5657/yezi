@@ -13,13 +13,15 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 private val exports = Executors.newSingleThreadExecutor()
 
 internal class ExportCancelled : Exception()
 
-internal data class ExportTarget(val attempt: String, val name: String, val size: Long) {
+/** [save] is the core's number for this one save, so stopping it never stops a later one. */
+internal data class ExportTarget(val attempt: String, val name: String, val size: Long, val save: Long) {
     init {
         require(attempt.matches(Regex("[0-9a-f]{32}")))
         require(name.isNotBlank() && '/' !in name && '\\' !in name && size > 0)
@@ -50,14 +52,25 @@ internal fun exportFailure(error: Throwable): String = when {
     else -> "unwritable"
 }
 
-/** A document the user already had is kept when it could not even be opened. */
-internal fun shouldDiscard(started: Boolean, existingSize: Long?) = started || (existingSize ?: 0L) == 0L
+/**
+ * Before writing starts, only a document known to be empty may be removed. A provider that reports no
+ * size may be pointing at a document the user already had.
+ */
+internal fun shouldDiscard(started: Boolean, existingSize: Long?) = started || existingSize == 0L
+
+/** Saves the user stopped. The request may arrive before, while or after the bridge handles that save. */
+internal class StoppedSaves {
+    private val keys = ConcurrentHashMap.newKeySet<Pair<String, Long>>()
+    fun stop(attempt: String, save: Long) { keys.add(attempt to save) }
+    fun has(target: ExportTarget) = (target.attempt to target.save) in keys
+    fun forget(target: ExportTarget) { keys.remove(target.attempt to target.save) }
+}
 
 // The picker grants write access to one document. Neither its URI nor a path reaches the WebView.
 internal class FileExports(private val activity: MainActivity) {
     private val resolver get() = activity.contentResolver
     private var pending: Pair<Invoke, ExportTarget>? = null
-    @Volatile private var cancelled: String? = null
+    private val stopped = StoppedSaves()
 
     private val picker = activity.registerForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -66,40 +79,44 @@ internal class FileExports(private val activity: MainActivity) {
         pending = null
         when {
             // The activity that asked is gone. Do not leave the empty document it created.
-            request == null -> uri?.let { exports.execute { discard(it) } }
-            uri == null -> finish(request.first, "cancelled")
-            uri.scheme != "content" || uri.authority.isNullOrEmpty() -> finish(request.first, "unwritable")
+            request == null -> uri?.let { exports.execute { if (shouldDiscard(false, size(it))) discard(it) } }
+            uri == null -> finish(request, "cancelled")
+            uri.scheme != "content" || uri.authority.isNullOrEmpty() -> finish(request, "unwritable")
             else -> exports.execute { write(request.first, request.second, uri) }
         }
     }
 
-    private fun finish(invoke: Invoke, outcome: String) =
-        invoke.resolve(JSObject().apply { put("outcome", outcome) })
+    private fun finish(request: Pair<Invoke, ExportTarget>, outcome: String) {
+        stopped.forget(request.second)
+        request.first.resolve(JSObject().apply { put("outcome", outcome) })
+    }
 
     fun save(invoke: Invoke) {
         val target = try {
             val args = invoke.getArgs()
-            ExportTarget(args.getString("attemptId"), args.getString("fileName"), args.getLong("bytes"))
+            ExportTarget(args.getString("attemptId"), args.getString("fileName"), args.getLong("bytes"), args.getLong("save"))
         } catch (_: Exception) {
             return invoke.reject("invalid_request")
         }
         activity.runOnUiThread {
+            val request = invoke to target
+            if (stopped.has(target)) return@runOnUiThread finish(request, "cancelled")
             if (pending != null || activity !== MainActivity.resumed) {
-                return@runOnUiThread finish(invoke, "unavailable")
+                return@runOnUiThread finish(request, "unavailable")
             }
-            pending = invoke to target
-            cancelled = null
+            pending = request
             try {
                 picker.launch(target.name)
             } catch (_: ActivityNotFoundException) {
                 pending = null
-                finish(invoke, "unavailable")
+                finish(request, "unavailable")
             }
         }
     }
 
     fun cancel(invoke: Invoke) {
-        cancelled = invoke.getArgs().optString("attemptId")
+        val args = invoke.getArgs()
+        stopped.stop(args.optString("attemptId"), args.optLong("save"))
         invoke.resolve(JSObject())
     }
 
@@ -113,13 +130,15 @@ internal class FileExports(private val activity: MainActivity) {
         val existing = size(uri)
         var started = false
         try {
+            if (stopped.has(target)) throw ExportCancelled()
             val source = File(activity.filesDir, "yezi/file-exports/${target.attempt}/ready.bin")
             val sha256 = source.inputStream().use { input ->
                 checkNotNull(resolver.openOutputStream(uri, "wt")).use { out ->
                     started = true
-                    copyExport(input, out, target.size) { cancelled == target.attempt }.also { out.flush() }
+                    copyExport(input, out, target.size) { stopped.has(target) }.also { out.flush() }
                 }
             }
+            stopped.forget(target)
             invoke.resolve(JSObject().apply {
                 put("outcome", "saved")
                 put("bytes", target.size)
@@ -127,7 +146,7 @@ internal class FileExports(private val activity: MainActivity) {
             })
         } catch (error: Exception) {
             if (shouldDiscard(started, existing)) discard(uri)
-            finish(invoke, exportFailure(error))
+            finish(invoke to target, exportFailure(error))
         }
     }
 

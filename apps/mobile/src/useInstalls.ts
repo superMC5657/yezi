@@ -1,7 +1,7 @@
 import { createContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Downloads } from './useDownloads';
 import { CMD, tauriInvoke, type Capabilities } from './commands';
-import { newAttempt, useApkSnapshot } from './useApkSnapshot';
+import { newAttempt, useTaskSnapshot } from './useTaskSnapshot';
 
 export interface Install {
   attempt_id: string;
@@ -73,7 +73,7 @@ export function useInstalls(capabilities: Capabilities | undefined, downloads: D
   const canInstall = canQuery && (capabilities.install === 'global' || capabilities.install === 'source');
   const retrySupport = capabilities?.install === 'failed' ? reloadSupport : undefined;
   const canUninstall = capabilities?.uninstall === true;
-  const { snapshot, writeSnapshot, readFailed, reload } = useApkSnapshot(canQuery, read, row => row.installs.some(activeInstall));
+  const { snapshot, writeSnapshot, readFailed, reload } = useTaskSnapshot(canQuery, read, row => row.installs.some(activeInstall));
   const { tasks, reload: reloadDownloads } = downloads;
   const latest = useRef({ tasks, snapshot });
   useLayoutEffect(() => { latest.current = { tasks, snapshot }; }, [tasks, snapshot]);

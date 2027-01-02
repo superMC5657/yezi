@@ -61,5 +61,6 @@ pub(crate) use quota_throttle::QuotaThrottle;
 #[cfg(test)]
 pub(crate) use service::get_or_fetch_icon_in;
 pub use service::{
-    cycle_app_icon, get_or_fetch_icon, restore_or_fetch_icon_cycle, IconCycleResult, IconHit,
+    cycle_app_icon, get_or_fetch_icon, restore_or_fetch_icon_cycle, saved_icon_source,
+    IconCycleResult, IconHit,
 };

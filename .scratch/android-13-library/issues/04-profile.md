@@ -10,6 +10,8 @@ Status: needs-triage
 
 桌面行为参照 `get_developer_profile`、`check_github_following`、`follow_github_user`、`unfollow_github_user`。
 
+入口是详情「项目信息」的开发者一行，现在打开托管源主页，本票改为进入作者页，主页链接移到作者页内。该行的 `owner` 来自 `browse_detail` 的 `project`，只有 GitHub 项目有链接。README 和项目信息中没有账号动作的占位按钮。
+
 界面验收遵循[本步移动界面](../spec.md#移动界面)，证据按[功能对照表](../../android-client/coverage.md#移动界面证据)记录。
 
 ## 验收

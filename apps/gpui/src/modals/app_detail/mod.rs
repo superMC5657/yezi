@@ -1401,6 +1401,7 @@ mod tests {
                 "README.md".to_string()
             },
             markdown: md.to_string(),
+            read_at: None,
         }
     }
 

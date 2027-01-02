@@ -3,7 +3,7 @@ import { ArrowLeft, ChevronRight, Compass, Download, House, Info, Search, Settin
 import { PageHeader } from '../../tauri/src/components/PageHeader';
 import { CountBadge } from '../../tauri/src/components/CountBadge';
 import logo from '../../../assets/brand/app-icon-small.svg';
-import { withoutDetails } from './catalog';
+import { bare, isPublic } from './catalog';
 import type { CatalogRow } from './commands';
 import { useStartup } from './useStartup';
 import { useFavorites } from './useFavorites';
@@ -15,7 +15,8 @@ import { DownloadPage } from './Downloads';
 import { Installs, useInstalls, type InstallTarget } from './useInstalls';
 import { InstallDialog, InstallNotices, InstallSupportError } from './Installs';
 import { InstalledApps, ManagementDialog, type ManagementTarget } from './InstalledApps';
-import { AppList, Dialog, IconRevision, Loading, Notice } from './components';
+import { AppList, Dialog, Loading, Notice } from './components';
+import { Revision } from './revision';
 import { HomePage } from './HomePage';
 import { DiscoverPage, type DiscoverState, type Filter } from './DiscoverPage';
 import { DetailPage } from './DetailPage';
@@ -92,8 +93,8 @@ export function App() {
   const favorites = useFavorites(startup.snapshot, epoch);
   const recent = useRecent(startup.snapshot, epoch);
   // A detail page outlives sign-out in the history. Another account only gets the coordinates.
-  const app = useMemo(() => route.app?.cataloged === false && route.reader !== undefined && generation !== undefined
-    && route.reader !== generation ? withoutDetails(route.app) : route.app, [route.app, route.reader, generation]);
+  const app = useMemo(() => route.app && route.reader !== undefined && generation !== undefined
+    && route.reader !== generation ? bare(route.app) : route.app, [route.app, route.reader, generation]);
   useLayoutEffect(() => {
     if (!app || generation === undefined || route.reader === generation) return;
     const next = { ...route, app, reader: generation };
@@ -207,7 +208,7 @@ export function App() {
     if (device) return capabilities?.device ? <Device {...startup} /> : unavailable;
     if (startup.readFailed && !startup.snapshot) return <Notice retry={startup.retry}>{t('无法打开本地目录', 'Can\'t open the local catalog')}</Notice>;
     if (!app) return null;
-    return <DetailPage key={app.id + (app.cataloged === false ? ':' + epoch : '')} app={app} favorites={favorites} downloads={canDownload ? downloads : undefined} exports={exports}
+    return <DetailPage key={app.id + (isPublic(app) ? '' : ':' + epoch)} app={app} favorites={favorites} downloads={canDownload ? downloads : undefined} exports={exports}
       open={open} scroll={route.scroll} readmeLanguage={route.readme} setReadmeLanguage={setReadmeLanguage}
       previewing={overlay === 'image'} preview={() => push({ ...route, overlay: 'image' })}
       manage={manage} refreshOnOpen={refreshApp.current === app.id}
@@ -220,10 +221,10 @@ export function App() {
     // The startup preview is paged. Load other projects by their source ID.
     const name = downloads.tasks?.find(task => task.app_id === id)?.app_name || id;
     recent.record(id);
-    push({ tab, downloads: true, app: row ?? { id, name, description: '', source: 'unknown' } });
+    push({ tab, downloads: true, app: row ?? { id, name, description: '', source: 'unknown' }, reader: generation });
   }
   return (
-    <IconRevision value={startup.catalogRevision}><Platform value={capabilities}><Installs value={installs}><Account value={account}>
+    <Revision value={startup.catalogRevision + '.' + epoch}><Platform value={capabilities}><Installs value={installs}><Account value={account}>
       <div className="app-window">
         <InstallNotices accountOpen={overlay === 'account'} key={appearance.display?.language.value} />
         <header className="brand-bar" inert={modal}>
@@ -338,6 +339,6 @@ export function App() {
           </Dialog>
         )}
       </div>
-    </Account></Installs></Platform></IconRevision>
+    </Account></Installs></Platform></Revision>
   );
 }

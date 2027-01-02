@@ -1,6 +1,6 @@
 use super::{detail_service, AppState, DetailSources};
-use crate::models::{AppCore, ReleaseStatus};
-use crate::AppResult;
+use crate::models::{AppCore, AppDetail, ReleaseStatus};
+use crate::{AppResult, FetchErrorKind};
 use serde::Serialize;
 
 pub(in crate::services) mod apk;
@@ -30,6 +30,16 @@ pub enum BrowseStatus {
     Empty,
     Available,
     Unavailable,
+}
+
+/// 当前设备能对本版发布做什么。详情页和列表行使用同一结论。
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowseAction {
+    /// 有适用于此设备的 APK。能否安装还取决于应用版本和系统授权。
+    Apk,
+    /// 没有适用的 APK，文件仍可导出。
+    Export,
 }
 
 /// 与发布无关的项目资料。尚未读到详情时来自收录目录或本机卡片缓存。
@@ -95,8 +105,72 @@ pub struct BrowseDetail {
     pub apk: Option<ApkChoices>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<ReleaseFiles>,
+    /// 没有设备事实、详情过期、信息不完整或仓库私有时没有。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<BrowseAction>,
     pub is_stale: bool,
     pub cached_at: Option<i64>,
+    /// 本次没有读到新详情的原因。此时内容来自本机，`cached_at` 是它的保存时间。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure: Option<FetchErrorKind>,
+}
+
+/// 一次查询的条数上限，与卡片批量读取一致。
+const ACTION_BATCH: usize = 128;
+
+pub(crate) async fn cached_actions(
+    state: std::sync::Arc<AppState>,
+    ids: Vec<String>,
+    device: Option<AndroidDevice>,
+) -> AppResult<Vec<Option<BrowseAction>>> {
+    if ids.len() > ACTION_BATCH {
+        return Err(crate::AppError::invalid_input("一次查询的应用过多"));
+    }
+    let Some(device) = device else {
+        return Ok(vec![None; ids.len()]);
+    };
+    tokio::task::spawn_blocking(move || {
+        ids.iter()
+            .map(|id| {
+                let Ok(id) = crate::services::require_app_id(id) else {
+                    return Ok(None);
+                };
+                let Some(detail) = detail_service::cached_app_detail(&*state, &id)? else {
+                    return Ok(None);
+                };
+                let repo = state.db()?.release_source(&id)?;
+                let current = detail
+                    .release
+                    .as_ref()
+                    .is_some_and(|row| row.repo.eq_ignore_ascii_case(&repo));
+                if !current || detail.is_stale == Some(true) {
+                    return Ok(None);
+                }
+                let apk = apk::project(&state, &id, &repo, &detail, device.clone())?;
+                let files =
+                    files::inventory(&state, &id, &repo, &detail)?.map(|inventory| inventory.view);
+                Ok(usable_action(&detail, Some(&apk), files.as_ref()))
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| crate::AppError::new(e.to_string()))?
+}
+
+fn usable_action(
+    detail: &AppDetail,
+    apk: Option<&ApkChoices>,
+    files: Option<&ReleaseFiles>,
+) -> Option<BrowseAction> {
+    let apk = apk.filter(|apk| !apk.incomplete && !detail.is_private)?;
+    if !apk.candidates.is_empty() {
+        return Some(BrowseAction::Apk);
+    }
+    files?
+        .files
+        .iter()
+        .any(|file| file.key.is_some())
+        .then_some(BrowseAction::Export)
 }
 
 pub(crate) async fn browse_detail(
@@ -131,19 +205,18 @@ async fn browse_from(
     device: Option<AndroidDevice>,
 ) -> AppResult<BrowseDetail> {
     let app_id = crate::services::require_app_id(app_id)?;
-    let detail = if mode == BrowseMode::Cached {
-        detail_service::cached_app_detail(state, &app_id)?
+    let (detail, failure) = if mode == BrowseMode::Cached {
+        (detail_service::cached_app_detail(state, &app_id)?, None)
     } else {
-        Some(
-            state
-                .scope(Box::pin(detail_service::resolve_release_detail(
-                    state,
-                    sources,
-                    &app_id,
-                    mode == BrowseMode::Refresh,
-                )))
-                .await?,
-        )
+        let fetched = state
+            .scope(Box::pin(detail_service::resolve_release_detail(
+                state,
+                sources,
+                &app_id,
+                mode == BrowseMode::Refresh,
+            )))
+            .await?;
+        (Some(fetched.detail), fetched.failure)
     };
     let release_repo = state.db()?.release_source(&app_id)?;
     // 换仓时保留项目正文，但清除所有发布字段；该行不能代表新仓的发布缓存。
@@ -156,7 +229,11 @@ async fn browse_from(
                 .is_some_and(|forge| forge != "github")
     }) else {
         if mode != BrowseMode::Cached {
-            return Err("暂时无法获取发布信息".into());
+            return Err(crate::FetchFailure::new(
+                failure.unwrap_or(FetchErrorKind::Unavailable),
+                "暂时无法获取发布信息",
+            )
+            .into());
         }
         let item = state.catalog.get_catalog_item(&app_id);
         if let Some(row) = &item {
@@ -178,6 +255,7 @@ async fn browse_from(
         return Ok(BrowseDetail {
             project,
             files: None,
+            action: None,
             catalog_version: item
                 .as_ref()
                 .filter(|row| crate::github::CatalogItem::is_concrete_version(&row.default_version))
@@ -195,6 +273,7 @@ async fn browse_from(
             apk: None,
             is_stale: false,
             cached_at: None,
+            failure: None,
         });
     };
 
@@ -232,6 +311,7 @@ async fn browse_from(
         .transpose()?
         .flatten()
         .map(|inventory| inventory.view);
+    let action = usable_action(&detail, apk.as_ref(), files.as_ref());
     // The desktop display can omit small configuration APKs retained in the raw inventory.
     let has_apk = match &apk {
         Some(choices) if choices.incomplete => None,
@@ -246,6 +326,7 @@ async fn browse_from(
     let mut core = detail.core;
     let version = has_version.then(|| std::mem::take(&mut core.latest_version));
     Ok(BrowseDetail {
+        action,
         apk,
         files,
         app_id,
@@ -269,5 +350,6 @@ async fn browse_from(
         has_apk,
         is_stale: stale,
         cached_at: detail.cached_at,
+        failure,
     })
 }

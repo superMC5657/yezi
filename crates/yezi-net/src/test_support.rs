@@ -124,6 +124,7 @@ fn private_tempdir_is_scoped_to_local_app_data() {
 }
 
 /// 测试服务的一次回复。
+#[derive(Clone)]
 pub struct Reply {
     status: &'static str,
     headers: Vec<(&'static str, String)>,

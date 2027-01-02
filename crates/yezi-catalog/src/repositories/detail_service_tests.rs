@@ -142,8 +142,8 @@ fn catalog_item(id: &str, platforms: &[&str]) -> crate::github::CatalogItem {
 
 /// 多源 forge mock adapter：按构造结果回放 repo / latest release。
 struct MockForge {
-    repo: Result<ForgeRepoInfo, String>,
-    release: Result<ForgeReleaseInfo, String>,
+    repo: Result<ForgeRepoInfo, FetchFailure>,
+    release: Result<ForgeReleaseInfo, FetchFailure>,
 }
 
 impl MockForge {
@@ -170,8 +170,8 @@ impl MockForge {
 
     fn offline() -> Self {
         Self {
-            repo: Err("connect refused".to_string()),
-            release: Err("connect refused".to_string()),
+            repo: Err("connect refused".into()),
+            release: Err("connect refused".into()),
         }
     }
 }
@@ -196,7 +196,7 @@ impl ForgeProvider for MockForge {
         _owner: &'a str,
         _repo: &'a str,
         _token: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<ForgeRepoInfo, String>> {
+    ) -> BoxFuture<'a, Result<ForgeRepoInfo, FetchFailure>> {
         let r = self.repo.clone();
         Box::pin(async move { r })
     }
@@ -207,7 +207,7 @@ impl ForgeProvider for MockForge {
         _owner: &'a str,
         _repo: &'a str,
         _token: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<ForgeReleaseInfo, String>> {
+    ) -> BoxFuture<'a, Result<ForgeReleaseInfo, FetchFailure>> {
         let r = self.release.clone();
         Box::pin(async move { r })
     }
@@ -2031,6 +2031,7 @@ async fn resolve_readme_variants_respects_force_refresh_and_db_ttl_zero() {
         lang: "en-US".to_string(),
         path: "README.md".to_string(),
         markdown: "# Stale Variant".to_string(),
+        read_at: None,
     }];
     {
         let db = state.db().unwrap();
@@ -2384,6 +2385,7 @@ async fn resolve_github_detail_backfills_concurrent_readme_variants_and_rejects_
         lang: "zh-CN".to_string(),
         path: "README.zh-CN.md".to_string(),
         markdown: "# 并发变体".to_string(),
+        read_at: None,
     }];
     let key = RequestCredential::github(&state_same).unwrap().key();
     let memo = state_same.catalog_ctx().clone();
@@ -2449,6 +2451,7 @@ async fn resolve_github_detail_backfills_concurrent_readme_variants_and_rejects_
         lang: "en-US".to_string(),
         path: "README.md".to_string(),
         markdown: "# Old Version Variant".to_string(),
+        read_at: None,
     }];
     let older_ts = crate::github::http::now_secs().saturating_sub(60);
     scoped_readme(&state_bump, async {
@@ -3753,16 +3756,15 @@ async fn split_draft_and_empty_probe_401_only_revoke_the_sending_session() {
                         .await
                         .is_err());
                     } else {
-                        assert!(
-                            !crate::github::release_fetch::confirmed_empty(
-                                &crate::shared_http_client(),
-                                &crate::github::github_latest_release_endpoint("acme", "tool"),
-                                Some(&server.base),
-                                &crate::github::http::token_headers(Some("fixture")),
-                                None
-                            )
-                            .await
-                        );
+                        assert!(crate::github::release_fetch::confirmed_empty(
+                            &crate::shared_http_client(),
+                            &crate::github::github_latest_release_endpoint("acme", "tool"),
+                            Some(&server.base),
+                            &crate::github::http::token_headers(Some("fixture")),
+                            None
+                        )
+                        .await
+                        .is_err());
                     }
                 })
                 .await;

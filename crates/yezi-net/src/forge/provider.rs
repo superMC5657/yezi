@@ -3,6 +3,7 @@ use futures_util::future::BoxFuture;
 use super::coord::ForgeType;
 use crate::models::ReleaseAsset;
 use serde::{Deserialize, Serialize};
+use yezi_model::FetchFailure;
 
 /// 保留托管源标识和名称的来源。用于展示的单一字符串不能参与多许可协调。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -128,6 +129,18 @@ pub struct ForgeReleaseInfo {
     pub assets: Vec<ReleaseAsset>,
 }
 
+/// 请求没有得到响应。
+pub(super) fn request_failure(error: crate::executor::HttpError) -> FetchFailure {
+    FetchFailure::new(error.failure_kind(), error.to_string())
+}
+
+/// 托管源拒绝了请求。只有响应头能确认配额用尽时才算限流。
+pub(super) fn refused(resp: &crate::executor::HttpResponse, message: String) -> FetchFailure {
+    use yezi_model::FetchErrorKind::*;
+    let limited = crate::executor::quota_refused(resp.status().as_u16(), resp.headers());
+    FetchFailure::new(if limited { RateLimited } else { Unavailable }, message)
+}
+
 /// Forge provider 抽象，使用 boxed future 保持 trait 对象安全。
 pub trait ForgeProvider: Send + Sync {
     fn forge_type(&self) -> ForgeType;
@@ -145,7 +158,7 @@ pub trait ForgeProvider: Send + Sync {
         owner: &'a str,
         repo: &'a str,
         token: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<ForgeRepoInfo, String>>;
+    ) -> BoxFuture<'a, Result<ForgeRepoInfo, FetchFailure>>;
 
     fn fetch_latest_release<'a>(
         &'a self,
@@ -153,5 +166,5 @@ pub trait ForgeProvider: Send + Sync {
         owner: &'a str,
         repo: &'a str,
         token: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<ForgeReleaseInfo, String>>;
+    ) -> BoxFuture<'a, Result<ForgeReleaseInfo, FetchFailure>>;
 }

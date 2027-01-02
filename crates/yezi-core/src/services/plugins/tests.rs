@@ -41,6 +41,7 @@ fn readme(rt: &CoreRuntime) -> Reference {
             lang: "zh".into(),
             path: "README.zh.md".into(),
             markdown: LOCALIZED.into(),
+            read_at: None,
         }]),
         release_target: None,
         release: None,

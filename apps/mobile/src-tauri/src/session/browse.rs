@@ -13,8 +13,8 @@ use yezi_core::{
     forge::canonical_app_id,
     icons::{detect_image_mime, is_valid_image},
     runtime::CoreRuntime,
-    services::{BrowseDetail, BrowseMode, ConfirmedIcon},
-    AppResult,
+    services::{BrowseAction, BrowseDetail, BrowseMode, ConfirmedIcon},
+    AppError, AppResult,
 };
 
 impl Session {
@@ -94,6 +94,32 @@ pub(crate) async fn browse_detail(
     session.read_detail(app_id, mode, device).await
 }
 
+/// What the rows of a list can do on this device, from details stored here. Never uses the network.
+#[cfg_attr(target_os = "android", tauri::command(rename_all = "camelCase"))]
+pub(crate) async fn app_actions(
+    #[cfg(target_os = "android")] app: tauri::AppHandle,
+    session: SessionState<'_>,
+    app_ids: Vec<String>,
+) -> Reply<Vec<Option<BrowseAction>>> {
+    session.platform().require_apk()?;
+    let detail = session.running().await?.detail();
+    #[cfg(target_os = "android")]
+    let device = crate::device::device_info(app).await;
+    #[cfg(not(target_os = "android"))]
+    let device = None;
+    detail
+        .cached_actions(app_ids, device)
+        .await
+        .map_err(|_| "local_failed")
+}
+
+/// A stable code. Reasons the host gave pass through, everything else is a local failure.
+fn detail_error(error: &AppError) -> &'static str {
+    error
+        .fetch_kind()
+        .map_or("detail_failed", |kind| kind.as_str())
+}
+
 impl Session {
     async fn read_detail(
         &self,
@@ -113,8 +139,8 @@ impl Session {
         };
         timeout(Duration::from_secs(30), Box::pin(request))
             .await
-            .map_err(|_| "detail_timeout")?
-            .map_err(|_| "detail_failed")
+            .map_err(|_| "timeout")?
+            .map_err(|error| detail_error(&error))
     }
 }
 
@@ -487,6 +513,15 @@ mod tests {
             assert_eq!(probed.get(), android);
             assert_eq!(detail.description, "offline");
             assert!(detail.apk.is_none());
+            // Without device facts no row claims that a release suits this device.
+            assert_eq!(
+                app_actions(&session, vec![id.into()]).await,
+                if android {
+                    Ok(vec![None])
+                } else {
+                    Err("unsupported")
+                }
+            );
             if android {
                 assert!(downloads::apk_downloads(&session).await.is_ok());
             } else {

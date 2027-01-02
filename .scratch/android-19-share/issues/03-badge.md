@@ -8,7 +8,7 @@ Status: needs-triage
 
 目录和广场分别生成深链、Markdown、HTML 和落地页链接。支持浅色和深色预览、复制反馈、系统分享以及离线预览回退。
 
-接通后复验 [11-01](../../android-11-discovery/issues/01-platform.md) 第四条中非 Android 项目的分享。入口在详情页的操作区，未收录项目按规范仓库坐标分享。
+接通后复验 [11-01](../../android-11-discovery/issues/01-platform.md) 第四条中非 Android 项目的分享。入口在详情页的操作区（收藏、刷新所在的一排），未收录项目按规范仓库坐标分享。复制可沿用 `hand_off` 的文本和图片交付及失败提示，系统分享需要新增能力项和命令。
 
 界面验收遵循[本步移动界面](../spec.md#移动界面)，证据按[功能对照表](../../android-client/coverage.md#移动界面证据)记录。
 

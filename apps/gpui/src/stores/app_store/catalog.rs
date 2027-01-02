@@ -232,9 +232,9 @@ impl AppStore {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(1);
-        self.catalog
-            .recent_views_mask
-            .mark_cleared(&self.catalog.recently_viewed, now_sec);
+        let shown = self.catalog.recently_viewed.iter();
+        let latest = shown.map(|item| item.viewed_at).max().unwrap_or(0);
+        self.catalog.recent_views_mask.mark_cleared(latest, now_sec);
         self.catalog.clear_recently_viewed();
         self.persist_recent_views_mask(cx);
         cx.notify();

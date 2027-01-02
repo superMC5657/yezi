@@ -120,14 +120,9 @@ impl RecentViewsMask {
         serde_json::to_string(&wire).unwrap_or_default()
     }
 
-    pub fn mark_cleared(&mut self, items: &[RecentlyViewedApp], now_sec: i64) {
-        let max_viewed = items
-            .iter()
-            .map(|item| item.viewed_at)
-            .filter(|&v| v > 0)
-            .max()
-            .unwrap_or(0);
-        self.cleared_at_sec = now_sec.max(max_viewed).max(1);
+    /// `latest_view` 是清空时最近一次浏览的时间，系统时钟回拨后它可能晚于现在。
+    pub fn mark_cleared(&mut self, latest_view: i64, now_sec: i64) {
+        self.cleared_at_sec = now_sec.max(latest_view).max(1);
         self.reopened_at_ms.clear();
     }
 
@@ -181,7 +176,11 @@ struct RecentViewsMaskWire {
 /// 清空后仍可见的最近浏览，截到首页条数。
 pub async fn visible_recent_views(state: &AppState) -> crate::AppResult<Vec<RecentlyViewedApp>> {
     let items = get_recently_viewed_apps(state).await?;
-    let mut items = recent_views_mask(state)?.filter_items(items);
+    let mask = {
+        let db = state.db()?;
+        recent_views_mask(&db)?
+    };
+    let mut items = mask.filter_items(items);
     items.truncate(
         crate::config::get_project_config()
             .limits
@@ -190,31 +189,40 @@ pub async fn visible_recent_views(state: &AppState) -> crate::AppResult<Vec<Rece
     Ok(items)
 }
 
-fn recent_views_mask(state: &AppState) -> crate::AppResult<RecentViewsMask> {
-    let raw = super::settings::ui_prefs_get(state, crate::db::UI_PREF_RECENT_VIEWS_MASK)?;
+fn recent_views_mask(db: &crate::db::Database) -> crate::AppResult<RecentViewsMask> {
+    let raw = db.get_ui_pref(crate::db::UI_PREF_RECENT_VIEWS_MASK)?;
     Ok(RecentViewsMask::from_json(raw.as_deref()))
 }
 
-fn save_recent_views_mask(state: &AppState, mask: &RecentViewsMask) -> crate::AppResult<()> {
-    super::settings::ui_prefs_set(state, crate::db::UI_PREF_RECENT_VIEWS_MASK, &mask.to_json())
+fn save_recent_views_mask(
+    db: &crate::db::Database,
+    mask: &RecentViewsMask,
+) -> crate::AppResult<()> {
+    Ok(db.set_ui_pref(crate::db::UI_PREF_RECENT_VIEWS_MASK, &mask.to_json())?)
 }
 
-/// 记录一次打开，并让清空前看过的同一应用重新出现。
+/// 记录一次打开，并让清空前看过的同一应用重新出现。与清空使用同一把数据库锁，先后到达的都算数。
 pub fn open_recent_view(state: &AppState, app_id: &str) -> crate::AppResult<()> {
-    record_app_view(state, app_id.to_owned())?;
-    let mut mask = recent_views_mask(state)?;
-    if mask.unmask_app(app_id, crate::now_ms() as i64) {
-        save_recent_views_mask(state, &mask)?;
+    let app_id = super::require_app_id(app_id)?;
+    let db = state.db()?;
+    db.record_app_view(&app_id)?;
+    let mut mask = recent_views_mask(&db)?;
+    if mask.unmask_app(&app_id, crate::now_ms() as i64) {
+        save_recent_views_mask(&db, &mask)?;
     }
     Ok(())
 }
 
 /// 清空展示。浏览记录仍用于本机推荐。
-pub async fn clear_recent_views(state: &AppState) -> crate::AppResult<()> {
-    let items = get_recently_viewed_apps(state).await?;
-    let mut mask = recent_views_mask(state)?;
-    mask.mark_cleared(&items, crate::now_secs());
-    save_recent_views_mask(state, &mask)
+pub fn clear_recent_views(state: &AppState) -> crate::AppResult<()> {
+    let db = state.db()?;
+    let latest = db
+        .get_recently_viewed_entries(1)?
+        .first()
+        .map_or(0, |(_, at)| *at);
+    let mut mask = recent_views_mask(&db)?;
+    mask.mark_cleared(latest, crate::now_secs());
+    save_recent_views_mask(&db, &mask)
 }
 
 pub fn watch_app(state: &AppState, app_id: String) -> crate::AppResult<bool> {
@@ -547,7 +555,7 @@ mod recent_tests {
             .limits
             .recent_view_display_limit;
         assert_eq!(visible_recent_views(&state).await.unwrap().len(), limit);
-        clear_recent_views(&state).await.unwrap();
+        clear_recent_views(&state).unwrap();
         assert!(visible_recent_views(&state).await.unwrap().is_empty());
         // 推荐画像仍能读到完整记录。
         assert_eq!(get_recently_viewed_apps(&state).await.unwrap().len(), 12);
@@ -556,5 +564,30 @@ mod recent_tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].summary.core.id, "acme/app7");
         assert!(open_recent_view(&state, "bad id").is_err());
+    }
+
+    #[test]
+    fn clearing_and_opening_at_the_same_time_lose_neither() {
+        let state = AppState::test_with(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::with_items(Vec::new()),
+        );
+        for round in 0..40 {
+            open_recent_view(&state, "acme/old").unwrap();
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    clear_recent_views(&state).unwrap();
+                });
+                start.wait();
+                open_recent_view(&state, "acme/new").unwrap();
+            });
+            let mask = recent_views_mask(&state.db().unwrap()).unwrap();
+            assert!(mask.cleared_at_sec > 0, "round {round} lost the clear");
+            assert!(!mask.reopened_at_ms.contains_key("acme/old"));
+            // 打开先完成时随之被清空，后完成时重新出现，两种顺序都不留下别的状态。
+            assert!(mask.reopened_at_ms.len() <= 1);
+        }
     }
 }

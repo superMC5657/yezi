@@ -1,4 +1,5 @@
 import { CMD, tauriInvoke, type CatalogRow } from './commands';
+import type { FetchError } from './discover';
 
 export interface Home {
   featured: CatalogRow[];
@@ -58,7 +59,12 @@ export interface ReleaseFiles {
   incomplete: boolean;
   /** Where the host has transferred the release repository. Refreshing can't unlock its files. */
   moved_to?: string | null;
+  /** Downloads carry no credentials, so these files are only on the release page. */
+  private?: boolean;
 }
+
+/** `apk` suits this device, `export` can only be saved elsewhere. */
+export type RowAction = 'apk' | 'export';
 
 export interface Detail {
   app_id: string;
@@ -77,6 +83,9 @@ export interface Detail {
   apk?: ApkOptions | null;
   is_stale: boolean;
   cached_at: number | null;
+  action?: RowAction | null;
+  /** Why the host gave nothing newer. The rest is the copy on this device. */
+  failure?: FetchError | null;
 }
 
 export function usableApk(detail?: Detail) {
@@ -90,13 +99,20 @@ export const catalog = {
   toggle: (appId: string) => tauriInvoke<boolean>(CMD.toggle, null, { appId }),
   detail: (appId: string, mode: 'cached' | 'normal' | 'refresh') =>
     tauriInvoke<Detail>(CMD.detail, mode === 'cached' ? 10_000 : 32_000, { appId, mode }),
+  actions: (appIds: string[]) => tauriInvoke<(RowAction | null)[]>(CMD.actions, 10_000, { appIds }),
   icon: (appId: string, online: boolean) =>
     tauriInvoke<string | null>(CMD.icon, 18_000, { appId, online }),
 };
 
-/** The coordinates alone, for a repository whose details were read under another account. */
-export function withoutDetails({ id, forge }: CatalogRow): CatalogRow {
-  return { id, name: id.split('/').pop()!, description: '', source: 'unknown', cataloged: false, needs_card: true, forge };
+/**
+ * What another account may keep of a row: everything for a catalog project, otherwise the coordinates alone.
+ * A row that does not say whether it is in the catalog counts as outside it.
+ */
+export function bare(row: CatalogRow): CatalogRow {
+  if (row.cataloged === true || row.source === 'remote') return row;
+  const { id, forge, cataloged } = row;
+  return { id, name: id.split('/').pop()!, description: '', source: 'unknown', cataloged, needs_card: true, forge };
 }
 
-export const bare = (row: CatalogRow) => row.cataloged === false ? withoutDetails(row) : row;
+/** Catalog projects are public, so their page survives an account change. */
+export const isPublic = (row: CatalogRow) => bare(row) === row;

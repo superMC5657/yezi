@@ -36,6 +36,7 @@ pub mod oauth;
 mod online_search;
 #[cfg(yezi_desktop)]
 pub mod plugins;
+mod private_file;
 pub mod recommend;
 #[cfg(yezi_desktop)]
 pub mod scanner;

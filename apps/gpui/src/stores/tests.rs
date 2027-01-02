@@ -1528,7 +1528,7 @@ fn recent_views_mask_and_app_settings_parsing() {
             viewed_at: 100,
         },
     ];
-    mask.mark_cleared(&recents, 200);
+    mask.mark_cleared(100, 200);
     assert!(mask.filter_items(recents.clone()).is_empty());
     assert!(mask.unmask_app("ACME/REOPENED", 300_000));
 

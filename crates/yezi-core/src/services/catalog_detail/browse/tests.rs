@@ -991,7 +991,7 @@ async fn files_list_every_format_without_a_device_and_never_expose_addresses() {
     let mut keys: Vec<_> = files.files.iter().map(|f| f.key.clone().unwrap()).collect();
     assert_eq!(files.files[0].arch.as_deref(), Some("aarch64"));
 
-    // 附件重传后只有该文件的键改变，旧键不再指向任何文件。
+    // 构建资产重传后只有该文件的键改变，旧键不再指向任何文件。
     let moved = serve(|raw| {
         if raw.starts_with("GET /repos/builds/release/releases/latest ") {
             let mut body = inventory_release("v2");
@@ -1109,7 +1109,7 @@ async fn readme_reads_the_local_copy_first_and_explains_why_it_was_not_updated()
     };
     assert_eq!(live.app_id, APP);
     assert_eq!(langs(&live), ["zh-CN", "en-US"]);
-    assert!(live.failure.is_none() && !live.unchecked);
+    assert!(live.failure.is_none() && !live.unchecked && live.kept.is_empty());
 
     for (status, limited) in [
         ("500 Internal Server Error", false),
@@ -1118,7 +1118,9 @@ async fn readme_reads_the_local_copy_first_and_explains_why_it_was_not_updated()
         let down = serve(move |_| Reply::status(status)).await;
         let kept = read(&app, BrowseMode::Refresh, &down).await.unwrap();
         assert_eq!(langs(&kept), ["zh-CN", "en-US"]);
-        assert!(kept.cached_at.is_some());
+        // 每种语言都说明是本机正文，并保留各自的读取时间。
+        assert_eq!(kept.kept, ["zh-CN", "en-US"]);
+        assert!(kept.variants.iter().all(|row| row.read_at.is_some()));
         assert_eq!(
             kept.failure,
             Some(if limited {
@@ -1148,4 +1150,183 @@ async fn readme_reads_the_local_copy_first_and_explains_why_it_was_not_updated()
             .await
             .is_err()
     );
+}
+
+/// 各种拒绝方式及应当得到的原因。二级限流可能只在正文说明。
+fn refusals() -> [(Reply, crate::FetchErrorKind); 5] {
+    use crate::FetchErrorKind::{RateLimited, Unavailable};
+    let secondary = r#"{"message":"You have exceeded a secondary rate limit."}"#;
+    [
+        (Reply::status("500 Internal Server Error"), Unavailable),
+        (Reply::status("403 Forbidden").body("blocked"), Unavailable),
+        (Reply::status("429 Too Many Requests"), RateLimited),
+        (
+            Reply::status("403 Forbidden").header("x-ratelimit-remaining", "0"),
+            RateLimited,
+        ),
+        (Reply::status("403 Forbidden").body(secondary), RateLimited),
+    ]
+}
+
+#[tokio::test]
+async fn a_failed_detail_says_why_with_and_without_a_local_copy() {
+    use crate::FetchErrorKind;
+    async fn read(app: &AppState, api: &TestServer) -> AppResult<BrowseDetail> {
+        browse_from(app, APP, BrowseMode::Refresh, sources(api), None).await
+    }
+    for (reply, kind) in refusals() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = state(&dir);
+        catalog(&app, true);
+        let down = serve(move |_| reply.clone()).await;
+        let refused = read(&app, &down).await.unwrap_err();
+        assert_eq!(refused.fetch_kind(), Some(kind));
+
+        let api = server(Some("Tool.apk")).await;
+        assert_eq!(read(&app, &api).await.unwrap().failure, None);
+        let kept = read(&app, &down).await.unwrap();
+        assert!(kept.is_stale && kept.cached_at.is_some());
+        assert_eq!(kept.version.as_deref(), Some("v2"));
+        assert_eq!(kept.failure, Some(kind));
+    }
+    // 连接不上与被拒绝是两种原因。
+    let dir = tempfile::tempdir().unwrap();
+    let app = state(&dir);
+    catalog(&app, true);
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let base = format!("http://{port}");
+    let gone = DetailSources {
+        github_api_base: Some(&base),
+        forge: None,
+    };
+    let refused = browse_from(&app, APP, BrowseMode::Normal, gone, None).await;
+    assert_eq!(
+        refused.unwrap_err().fetch_kind(),
+        Some(FetchErrorKind::Network)
+    );
+}
+
+#[tokio::test]
+async fn a_readme_read_in_part_is_never_kept_as_the_whole_text() {
+    const BUDGET: Duration = Duration::from_secs(10);
+    for (reply, kind) in refusals() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = state(&dir);
+        catalog(&app, false);
+        let broken = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let down = broken.clone();
+        let api = serve(move |raw| {
+            if raw.starts_with("GET /repos/acme/tool/contents?") {
+                return Reply::ok(
+                    json!([{"name":"README.md","path":"README.md","type":"file"},
+                        {"name":"README.zh-CN.md","path":"README.zh-CN.md","type":"file"}])
+                    .to_string(),
+                );
+            }
+            if raw.starts_with("GET /repos/acme/tool/contents/README.zh-CN.md") {
+                return if down.load(std::sync::atomic::Ordering::SeqCst) {
+                    reply.clone()
+                } else {
+                    Reply::ok("# 中文")
+                };
+            }
+            if raw.starts_with("GET /repos/acme/tool/contents/README.md") {
+                return Reply::ok("# English");
+            }
+            if raw.starts_with("GET /repos/acme/tool/releases/latest ") {
+                return Reply::ok(r#"{"id":8,"tag_name":"v3","assets":[]}"#);
+            }
+            Reply::ok("{}")
+        })
+        .await;
+        browse_from(&app, APP, BrowseMode::Normal, sources(&api), None)
+            .await
+            .unwrap();
+        let read = |mode| readme::read_from(&app, APP, mode, BUDGET, sources(&api));
+        for _ in 0..2 {
+            // 有效期内再次打开仍会补读，并说明缺少的原因。
+            let part = read(BrowseMode::Normal).await.unwrap();
+            assert_eq!(part.variants.len(), 1);
+            assert_eq!(part.variants[0].lang, "en-US");
+            assert_eq!(part.failure, Some(kind));
+            assert!(part.kept.is_empty(), "the text just read is current");
+        }
+        broken.store(false, std::sync::atomic::Ordering::SeqCst);
+        let whole = read(BrowseMode::Normal).await.unwrap();
+        assert_eq!(whole.variants.len(), 2);
+        assert!(whole.failure.is_none());
+        // 之后只有一种语言读不到时，另一种语言标为本机正文。
+        broken.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mixed = read(BrowseMode::Refresh).await.unwrap();
+        assert_eq!(mixed.variants.len(), 2);
+        assert_eq!(mixed.kept, ["zh-CN"]);
+    }
+}
+
+#[tokio::test]
+async fn list_rows_and_the_detail_page_agree_on_what_can_be_done() {
+    for (asset, action) in [
+        (Some("Tool.apk"), Some(BrowseAction::Apk)),
+        (Some("Tool-Setup.exe"), Some(BrowseAction::Export)),
+        (None, None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let app = state(&dir);
+        catalog(&app, true);
+        let api = server(asset).await;
+        let abis = || Some(device(&["arm64-v8a"]));
+        let rows = |device| cached_actions(app.clone(), vec![APP.into(), "bad id".into()], device);
+        assert_eq!(
+            rows(abis()).await.unwrap(),
+            [None, None],
+            "nothing read yet"
+        );
+        let row = browse_from(&app, APP, BrowseMode::Normal, sources(&api), abis())
+            .await
+            .unwrap();
+        assert_eq!(row.action, action);
+        let hits = api.hits();
+        assert_eq!(rows(abis()).await.unwrap(), [action, None]);
+        assert_eq!(api.hits(), hits);
+        // 没有设备事实、仓库私有或详情过期时都不下结论。
+        assert_eq!(rows(None).await.unwrap(), [None, None]);
+        {
+            let db = app.db().unwrap();
+            let mut detail = db.get_app_detail(APP, None).unwrap().unwrap();
+            detail.is_private = true;
+            db.save_app_detail(APP, &detail).unwrap();
+        }
+        assert_eq!(rows(abis()).await.unwrap(), [None, None]);
+        {
+            let db = app.db().unwrap();
+            let mut detail = db.get_app_detail(APP, None).unwrap().unwrap();
+            detail.is_private = false;
+            db.save_app_detail(APP, &detail).unwrap();
+            db.touch_app_detail(APP, 1).unwrap();
+        }
+        assert_eq!(rows(abis()).await.unwrap(), [None, None]);
+        assert!(cached_actions(app.clone(), vec![APP.into(); 129], abis())
+            .await
+            .is_err());
+    }
+}
+
+#[tokio::test]
+async fn the_recorded_icon_source_is_read_without_the_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = state(&dir);
+    let read = |id: &str| crate::icons::saved_icon_source(&*app, id).unwrap();
+    assert!(read("acme/wild").is_none());
+    let mut cycle = crate::db::AppIconCycle::new("acme/wild", "acme", "wild");
+    cycle.level = 4;
+    cycle.l4_url = "https://fixture.invalid/logo.png".into();
+    cycle.selected_url = cycle.l4_url.clone();
+    app.db().unwrap().upsert_icon_cycle(&cycle).unwrap();
+    let saved = read("Acme/Wild").unwrap();
+    assert_eq!((saved.level, saved.is_cataloged), (4, false));
+    assert_eq!(saved.remote_url, cycle.l4_url);
+    assert!(saved.path.is_none());
 }

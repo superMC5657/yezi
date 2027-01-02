@@ -1,8 +1,14 @@
 //! Private, foreground APK transfers. The selection is a lookup key only.
 //! Neither an IPC receipt nor a completed task authorizes installation.
-use super::{catalog_detail::browse::apk, AndroidDevice, ApkFacts};
+use super::{
+    catalog_detail::browse::apk,
+    private_file::{
+        check_basis, storage_error, valid_id, Fault, DIGEST_UNAVAILABLE as UNAVAILABLE, STORAGE,
+    },
+    AndroidDevice, ApkFacts,
+};
 use crate::{
-    models::{ApkChecksum, ReleaseAsset},
+    models::{AssetChecksum, ReleaseAsset},
     repositories::detail_service,
     runtime::CoreRuntime,
     AppState,
@@ -16,7 +22,7 @@ use std::{
     sync::Arc,
 };
 use tokio::sync::watch;
-use yezi_net::transfer::{self, PrivateError};
+use yezi_net::transfer;
 
 pub(super) mod install;
 pub(super) mod inventory;
@@ -26,8 +32,6 @@ pub(crate) use registry::Registry;
 
 type Result<T> = std::result::Result<T, &'static str>;
 const STALE: &str = "selection_changed";
-const STORAGE: &str = "storage_failed";
-const UNAVAILABLE: &str = "digest_unavailable";
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -92,25 +96,10 @@ struct Selection {
     release_id: String,
     app_name: String,
     asset: ReleaseAsset,
-    checksum: ApkChecksum,
+    checksum: AssetChecksum,
     package: String,
     repo: String,
     version: String,
-}
-
-fn valid_id(id: &str) -> bool {
-    id.len() == 32
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
-
-fn storage_error(e: io::Error) -> &'static str {
-    if e.kind() == io::ErrorKind::StorageFull {
-        "no_space"
-    } else {
-        STORAGE
-    }
 }
 
 // Read exactly the same TTL-gated detail, original package mapping and device
@@ -186,21 +175,18 @@ impl Task {
                 .is_ok_and(|(_, hash)| Some(&hash) == self.sha256.as_ref())
     }
 
-    fn transfer_error(&mut self, err: PrivateError) -> &'static str {
-        match err {
-            PrivateError::Network => "network_failed",
-            PrivateError::Storage(e) => storage_error(e),
-            PrivateError::Cancelled => "cancelled",
-            PrivateError::InvalidDigest => {
-                self.digest = Digest::Unavailable;
-                UNAVAILABLE
-            }
-            PrivateError::Mismatch { actual, .. } => {
+    fn fault(&mut self, fault: Fault) -> &'static str {
+        let reason = fault.reason();
+        match fault {
+            Fault::Conflict => self.digest = Digest::Conflict,
+            Fault::Unavailable => self.digest = Digest::Unavailable,
+            Fault::Mismatch(actual) => {
                 self.digest = Digest::Mismatch;
                 self.sha256 = Some(actual);
-                "digest_mismatch"
             }
+            Fault::Other(_) => {}
         }
+        reason
     }
 }
 
@@ -222,17 +208,8 @@ impl Attempt {
         notify: &impl Fn(),
     ) -> Result<()> {
         let asset = selection.asset;
-        match (selection.checksum, &asset.sha256) {
-            (ApkChecksum::Available, Some(_)) | (ApkChecksum::Absent, None) => {}
-            (ApkChecksum::Conflict, _) => {
-                self.task.digest = Digest::Conflict;
-                return Err("digest_conflict");
-            }
-            _ => {
-                self.task.digest = Digest::Unavailable;
-                return Err(UNAVAILABLE);
-            }
-        }
+        check_basis(selection.checksum, asset.sha256.as_deref())
+            .map_err(|fault| self.task.fault(fault))?;
         let part = self.dir.join("transfer.part");
         let candidate = self.dir.join("candidate.apk");
         let id = &self.task.attempt_id;
@@ -250,7 +227,7 @@ impl Attempt {
                 },
             ))
             .await;
-        let (size, sha) = result.map_err(|err| self.task.transfer_error(err))?;
+        let (size, sha) = result.map_err(|err| self.task.fault(err.into()))?;
         if size == 0 || (asset.size_bytes > 0 && size != asset.size_bytes) {
             return Err("network_failed");
         }

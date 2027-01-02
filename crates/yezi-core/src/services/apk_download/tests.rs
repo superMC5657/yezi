@@ -3,6 +3,7 @@ use crate::{models::AppDetail, runtime::BootstrapOptions, services::BrowseMode};
 use serde_json::json;
 use std::time::Duration;
 use tempfile::TempDir;
+use yezi_net::transfer::PrivateError;
 
 mod installation;
 
@@ -37,9 +38,9 @@ fn runtime(dir: &TempDir) -> Arc<CoreRuntime> {
     CoreRuntime::bootstrap(BootstrapOptions::isolated(dir.path())).unwrap()
 }
 
-fn release(check: ApkChecksum) -> AppDetail {
+fn release(check: AssetChecksum) -> AppDetail {
     let sha =
-        (check == ApkChecksum::Available).then(|| yezi_model::sha256_digest_hex(&vec![42; SIZE]));
+        (check == AssetChecksum::Available).then(|| yezi_model::sha256_digest_hex(&vec![42; SIZE]));
     serde_json::from_value(json!({
         "id": APP, "name":"LocalSend", "owner":"localsend", "repo":"localsend",
         "release":{"repo":APP,"id":"241","status":"available","asset_count":1,
@@ -101,7 +102,7 @@ async fn wait_done(rt: &CoreRuntime) -> Task {
 async fn private_attempts_reject_unbound_expired_moved_and_unproven_selections() {
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime(&dir);
-    let mut detail = release(ApkChecksum::Absent);
+    let mut detail = release(AssetChecksum::Absent);
     let request = choose(&rt, 1, &detail).await;
     for id in [
         "https://example.invalid",
@@ -128,7 +129,7 @@ async fn private_attempts_reject_unbound_expired_moved_and_unproven_selections()
     detail.release.as_mut().unwrap().apk_checksums = None;
     let legacy = choose(&rt, 2, &detail).await;
     assert_eq!(begin(&rt, legacy).err(), Some(UNAVAILABLE));
-    let mut detail = release(ApkChecksum::Absent);
+    let mut detail = release(AssetChecksum::Absent);
     detail.releases[0].download_url = "https://example.invalid/tool.apk".into();
     rt.state
         .db()
@@ -153,8 +154,8 @@ async fn conflict_and_unavailable_never_reach_archive_reader_or_create_files() {
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime(&dir);
     for (n, evidence, expected) in [
-        (1, ApkChecksum::Conflict, Digest::Conflict),
-        (2, ApkChecksum::Unavailable, Digest::Unavailable),
+        (1, AssetChecksum::Conflict, Digest::Conflict),
+        (2, AssetChecksum::Unavailable, Digest::Unavailable),
     ] {
         let req = choose(&rt, n, &release(evidence)).await;
         rt.start_apk_download(
@@ -181,7 +182,7 @@ async fn conflict_and_unavailable_never_reach_archive_reader_or_create_files() {
 async fn cancel_retry_terminal_fence_and_private_write_failures() {
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime(&dir);
-    let detail = release(ApkChecksum::Absent);
+    let detail = release(AssetChecksum::Absent);
     let req = choose(&rt, 1, &detail).await;
     let first = begin(&rt, req.clone()).unwrap();
     let id = first.task.attempt_id.clone();
@@ -205,7 +206,7 @@ async fn cancel_retry_terminal_fence_and_private_write_failures() {
     let mut second = second;
     let reason = second
         .task
-        .transfer_error(PrivateError::Storage(io::ErrorKind::StorageFull.into()));
+        .fault(PrivateError::Storage(io::ErrorKind::StorageFull.into()).into());
     second.finish(Err(reason));
     let failed = wait_done(&rt).await;
     assert_eq!(failed.reason.as_deref(), Some("no_space"));
@@ -229,13 +230,10 @@ async fn cancel_retry_terminal_fence_and_private_write_failures() {
 async fn mismatch_survives_late_cancel_but_cannot_replace_a_retry() {
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime(&dir);
-    let detail = release(ApkChecksum::Available);
+    let detail = release(AssetChecksum::Available);
     for n in [1, 2] {
         let mut attempt = begin(&rt, choose(&rt, n, &detail).await).unwrap();
-        let reason = attempt.task.transfer_error(PrivateError::Mismatch {
-            expected: "a".repeat(64),
-            actual: "b".repeat(64),
-        });
+        let reason = attempt.task.fault(Fault::Mismatch("b".repeat(64)));
         rt.cancel_apk_download(attempt.task.attempt_id.clone())
             .await
             .unwrap();
@@ -260,7 +258,7 @@ async fn mismatch_survives_late_cancel_but_cannot_replace_a_retry() {
 async fn late_start_cannot_replace_a_newer_terminal_attempt() {
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime(&dir);
-    let detail = release(ApkChecksum::Available);
+    let detail = release(AssetChecksum::Available);
     let late = choose(&rt, 1, &detail).await;
     let current = begin(&rt, choose(&rt, 2, &detail).await).unwrap();
     let id = current.task.attempt_id.clone();
@@ -273,7 +271,7 @@ async fn late_start_cannot_replace_a_newer_terminal_attempt() {
 async fn restart_discards_uncommitted_files_and_never_replays_an_attempt() {
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime(&dir);
-    let req = choose(&rt, 1, &release(ApkChecksum::Absent)).await;
+    let req = choose(&rt, 1, &release(AssetChecksum::Absent)).await;
     let attempt = begin(&rt, req.clone()).unwrap();
     let path = attempt.dir.clone();
     let task = attempt.task.clone();
@@ -332,12 +330,12 @@ async fn private_https_transfer_and_inspection() {
     let (send_late, late) = tokio::sync::oneshot::channel();
     let mut delayed = Some(late);
     for (n, check, status) in [
-        (1, ApkChecksum::Available, Status::Blocked),
-        (2, ApkChecksum::Available, Status::Blocked),
-        (3, ApkChecksum::Absent, Status::CompletedUnverified),
-        (4, ApkChecksum::Available, Status::Blocked),
-        (5, ApkChecksum::Available, Status::Blocked),
-        (6, ApkChecksum::Available, Status::Verified),
+        (1, AssetChecksum::Available, Status::Blocked),
+        (2, AssetChecksum::Available, Status::Blocked),
+        (3, AssetChecksum::Absent, Status::CompletedUnverified),
+        (4, AssetChecksum::Available, Status::Blocked),
+        (5, AssetChecksum::Available, Status::Blocked),
+        (6, AssetChecksum::Available, Status::Verified),
     ] {
         if n == 6 {
             // Hold a real downloaded candidate in the native reader. A cancelled
@@ -431,7 +429,7 @@ async fn private_https_transfer_and_inspection() {
     let task = wait_done(&rt).await;
     assert_eq!(task.status, Status::Verified);
     let id = task.attempt_id;
-    let mut replaced = release(ApkChecksum::Available);
+    let mut replaced = release(AssetChecksum::Available);
     replaced.release.as_mut().unwrap().id = Some("999".into());
     rt.state
         .db()

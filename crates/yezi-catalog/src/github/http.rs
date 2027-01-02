@@ -170,6 +170,9 @@ impl BatchStop {
     }
 }
 
+/// 判断拒绝原因时最多读取的正文长度。
+pub(crate) const REFUSAL_BODY_BYTES: usize = 4096;
+
 pub(crate) async fn get_with_etag_diag_inner(
     client: &reqwest::Client,
     canonical_url: &str,
@@ -195,7 +198,7 @@ pub(crate) async fn get_with_etag_diag_inner(
     let mut spec = HttpRequestSpec {
         observe_host_quota: Some("github.com"),
         // 403 既可能是限流也可能是拒绝访问，正文用来区分。
-        forbidden_body_bytes: 4096,
+        forbidden_body_bytes: REFUSAL_BODY_BYTES,
         ..HttpRequestSpec::api_get()
     };
     if batch.is_some() {
@@ -237,9 +240,7 @@ pub(crate) async fn get_with_etag_diag_inner(
         }
     };
     let status = res.status();
-    if status == reqwest::StatusCode::FORBIDDEN
-        && super::graphql::mentions_rate_limit(&String::from_utf8_lossy(&res.body))
-    {
+    if quota_refused_by_body(status.as_u16(), &res.body) {
         rate_limited = true;
         if let Some(stop) = batch {
             stop.stop();
@@ -282,13 +283,11 @@ pub(crate) async fn get_with_etag_diag_inner(
     (EtagGetOutcome::Fresh { text, etag }, diag, has_next)
 }
 
-/// 响应头表明请求因配额被拒。
-pub(crate) fn quota_refused(status: u16, headers: &HeaderMap) -> bool {
-    let exhausted = headers
-        .get("x-ratelimit-remaining")
-        .is_some_and(|v| v == "0");
-    status == 429
-        || (status == 403 && (exhausted || headers.contains_key(reqwest::header::RETRY_AFTER)))
+pub(crate) use yezi_net::executor::quota_refused;
+
+/// 二级限流的 403 可能不带任何配额响应头，只在正文说明。
+pub(crate) fn quota_refused_by_body(status: u16, body: &[u8]) -> bool {
+    status == 403 && super::graphql::mentions_rate_limit(&String::from_utf8_lossy(body))
 }
 
 /// 供界面区分提示的失败原因。403 只在确认是配额时算限流。

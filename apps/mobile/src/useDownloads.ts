@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { newAttempt, useApkSnapshot } from './useApkSnapshot';
+import { newAttempt, useTaskSnapshot } from './useTaskSnapshot';
 import { CMD, tauriInvoke } from './commands';
 import { t } from './i18n';
 
@@ -78,7 +78,7 @@ function feedback(error: unknown) {
 interface Failure { previous?: string; selection?: string; message: () => string; refresh: boolean }
 
 export function useDownloads(ready: boolean) {
-  const { snapshot, writeSnapshot, readFailed, reload } = useApkSnapshot(ready, api.snapshot, row => row.tasks.some(active));
+  const { snapshot, writeSnapshot, readFailed, reload } = useTaskSnapshot(ready, api.snapshot, row => row.tasks.some(active));
   const [pending, setPending] = useState(new Set<string>());
   const writing = useRef(new Set<string>());
   const [errors, setErrors] = useState(new Map<string, Failure>());

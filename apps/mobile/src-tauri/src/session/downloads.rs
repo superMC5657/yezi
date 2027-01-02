@@ -3,7 +3,7 @@ use yezi_core::services::{ApkSnapshot, StartApk};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub(crate) struct Cancel {
+pub(crate) struct AttemptRequest {
     pub(super) attempt_id: String,
 }
 
@@ -40,7 +40,7 @@ pub(crate) async fn cancel_apk_download(
     #[cfg(target_os = "android")] app: tauri::AppHandle,
     #[cfg(target_os = "android")] envelope: tauri::ipc::Request<'_>,
     session: SessionState<'_>,
-    request: Cancel,
+    request: AttemptRequest,
 ) -> Reply<ApkSnapshot> {
     #[cfg(target_os = "android")]
     validate_envelope(&envelope)?;
@@ -107,7 +107,7 @@ mod tests {
             let mut forged = request.clone();
             forged[key] = json!("forged");
             assert!(from_value::<StartApk>(forged).is_err());
-            assert!(from_value::<Cancel>(json!({"attemptId":id,(key):"forged"})).is_err());
+            assert!(from_value::<AttemptRequest>(json!({"attemptId":id,(key):"forged"})).is_err());
         }
         let start = start_apk_download(&session, from_value(request).unwrap())
             .await
@@ -115,7 +115,7 @@ mod tests {
         assert_eq!(start, "device_unknown");
         assert!(cancel_apk_download(
             &session,
-            Cancel {
+            AttemptRequest {
                 attempt_id: "../escape".into()
             }
         )

@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { CountBadge } from '../../tauri/src/components/CountBadge';
-import { AppList, type OpenApp } from './components';
+import { AppList, Notice, type OpenApp } from './components';
 import { categoryName } from './DiscoverDialogs';
 import { project, type Reason, type SimilarApp } from './project';
-import { fill, shared } from './i18n';
+import { fill, shared, t } from './i18n';
 
 /** One reason per project, the most telling one first. */
 function why(reasons: Reason[]) {
@@ -20,16 +20,26 @@ function why(reasons: Reason[]) {
 }
 
 /** Related projects found on this device. Without evidence the section is absent. */
-export function Similar({ id, revision, open, online }: { id: string; revision?: string; open: OpenApp; online: boolean }) {
+export function Similar({ id, revision, stamp, open, online }: {
+  id: string; revision?: string; open: OpenApp; online: boolean;
+  /** Changes when a detail was stored. Outside the catalog only the detail says what the project is about. */
+  stamp: number | null;
+}) {
   const [items, setItems] = useState<SimilarApp[]>([]);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (revision === undefined) return;
     let current = true;
     project.similar(id).then(found => {
-      if (current) setItems(found.target_id === id ? found.items : []);
-    }, () => {});
+      if (!current) return;
+      setItems(found.target_id === id ? found.items : []);
+      setFailed(false);
+    }, () => { if (current) setFailed(true); });
     return () => { current = false; };
-  }, [id, revision]);
+  }, [id, revision, stamp, attempt]);
+  if (failed && !items.length) return <Notice retry={() => setAttempt(value => value + 1)} subject={shared('similar', 'title')}>
+    {t('未能读取相似项目', 'Couldn\'t load similar projects')}</Notice>;
   if (!items.length) return null;
   const title = shared('similar', 'title');
   return <section>

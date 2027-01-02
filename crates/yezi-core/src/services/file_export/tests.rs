@@ -15,7 +15,7 @@ fn runtime(dir: &TempDir) -> Arc<CoreRuntime> {
     CoreRuntime::bootstrap(BootstrapOptions::isolated(dir.path())).unwrap()
 }
 
-/// 存入一份详情和对应的原始发布响应。`id` 是附件编号，重传后会变化。
+/// 存入一份详情和对应的原始发布响应。`id` 是构建资产编号，重传后会变化。
 fn publish(rt: &CoreRuntime, id: u64) {
     let asset = json!({"id":id, "name":NAME, "size":BODY.len(),
         "browser_download_url":format!("https://github.com/{APP}/releases/download/v9/{NAME}")});
@@ -68,8 +68,8 @@ fn begin(rt: &CoreRuntime, req: StartExport) -> Result<(Attempt, Source)> {
     })
 }
 
-type Basis = (Option<String>, ApkChecksum);
-const UNPROVEN: Basis = (None, ApkChecksum::Absent);
+type Basis = (Option<String>, AssetChecksum);
+const UNPROVEN: Basis = (None, AssetChecksum::Absent);
 
 async fn transfer(
     asset: ReleaseAsset,
@@ -123,7 +123,7 @@ async fn saving_survives_cancel_and_unwritable_targets_and_only_trusts_written_b
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime(&dir);
     publish(&rt, 12);
-    let task = download(&rt, 1, (Some(sha(BODY)), ApkChecksum::Available)).await;
+    let task = download(&rt, 1, (Some(sha(BODY)), AssetChecksum::Available)).await;
     assert_eq!(
         (task.status, task.digest),
         (Status::Ready, Digest::Verified)
@@ -171,19 +171,19 @@ async fn unproven_files_stay_unverified_and_contradicted_ones_are_never_offered(
     for (basis, status, digest, reason) in [
         (UNPROVEN, Status::Ready, Digest::Unverified, None),
         (
-            (Some("a".repeat(64)), ApkChecksum::Available),
+            (Some("a".repeat(64)), AssetChecksum::Available),
             Status::Blocked,
             Digest::Mismatch,
             Some("digest_mismatch"),
         ),
         (
-            (None, ApkChecksum::Conflict),
+            (None, AssetChecksum::Conflict),
             Status::Blocked,
             Digest::Conflict,
             Some("digest_conflict"),
         ),
         (
-            (None, ApkChecksum::Unavailable),
+            (None, AssetChecksum::Unavailable),
             Status::Blocked,
             Digest::Unavailable,
             Some("digest_unavailable"),
@@ -340,4 +340,88 @@ async fn requests_need_a_current_listed_file_and_are_separate_from_apk_selection
         .unwrap();
     assert_eq!(begin(&rt, good).err(), Some(STALE));
     assert!(rt.file_exports().await.unwrap().tasks.is_empty());
+}
+
+#[tokio::test]
+async fn stopping_a_save_keeps_the_file_and_only_names_that_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    publish(&rt, 12);
+    let id = download(&rt, 1, UNPROVEN).await.attempt_id;
+    // 没有正在进行的保存时不影响等待保存的文件。
+    assert_eq!(rt.stop_saving_export(id.clone()).await.unwrap().0, None);
+
+    // 复核期间取消：第一次通知发生在复核之前，之后不再打开选择器。
+    let (state, stop) = (rt.state.clone(), id.clone());
+    let once = std::sync::atomic::AtomicBool::new(false);
+    rt.save_file_export(
+        id.clone(),
+        |_| async { panic!("picker opened after the save was cancelled") },
+        move || {
+            if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                let save = Registry::access(&state, |r| Ok(r.stop_saving(&stop))).unwrap();
+                assert!(save.is_some());
+            }
+        },
+    )
+    .await
+    .unwrap();
+    let row = only(&rt).await;
+    assert_eq!((row.status, row.reason), (Status::Ready, None));
+    assert!(private(&rt, &row).join(READY).is_file());
+
+    // 已交给壳：返回同一个编号，写入由壳中止。放弃文件的请求不打断它。
+    let (state, stop) = (rt.state.clone(), id.clone());
+    rt.save_file_export(
+        id.clone(),
+        move |file| async move {
+            Registry::access(&state, |r| {
+                r.cancel(&state, &stop);
+                assert_eq!(r.tasks[0].status, Status::Saving);
+                assert_eq!(r.stop_saving(&stop), Some(file.save));
+                Ok(())
+            })
+            .unwrap();
+            Some(SaveReceipt::Cancelled)
+        },
+        || {},
+    )
+    .await
+    .unwrap();
+    // 前一次的取消不影响再次保存。
+    let row = save_with(&rt, &id, saved(BODY)).await;
+    assert_eq!((row.status, row.reason), (Status::Saved, None));
+    assert_eq!(rt.stop_saving_export(id).await.unwrap().0, None);
+}
+
+#[tokio::test]
+async fn files_of_a_private_repository_are_listed_but_cannot_be_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    publish(&rt, 12);
+    let task = download(&rt, 1, UNPROVEN).await;
+    let earlier = request(&rt, 2).await;
+    {
+        let db = rt.state.db().unwrap();
+        let mut detail = db.get_app_detail(APP, None).unwrap().unwrap();
+        detail.is_private = true;
+        db.save_app_detail(APP, &detail).unwrap();
+    }
+    let files = rt
+        .detail()
+        .browse_detail(APP, BrowseMode::Cached)
+        .await
+        .unwrap()
+        .files
+        .unwrap();
+    assert!(files.private && !files.incomplete && files.revision.is_none());
+    assert_eq!(files.files.len(), 1);
+    assert!(files.files[0].key.is_none());
+    assert_eq!(begin(&rt, earlier).err(), Some(STALE));
+    assert_eq!(
+        rt.save_file_export(task.attempt_id, |_| async { panic!("wrote") }, || {})
+            .await
+            .unwrap_err(),
+        STALE
+    );
 }

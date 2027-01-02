@@ -5,7 +5,7 @@ export function newAttempt() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export function useApkSnapshot<Snapshot extends { revision: number }>(
+export function useTaskSnapshot<Snapshot extends { revision: number }>(
   ready: boolean, fetchSnapshot: () => Promise<Snapshot>, poll: (snapshot: Snapshot) => boolean,
   event = 'yezi://downloads-changed',
 ) {

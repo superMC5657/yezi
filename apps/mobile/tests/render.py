@@ -215,6 +215,7 @@ def mobile(browser):
               case 'trend_cards': return window.discovery.cards(args);
               case 'app_platforms': return window.discovery.platforms(args);
               case 'catalog_icon': return null;
+              case 'app_actions': return args.appIds.map(id => window.actions?.[id] ?? null);
               case 'confirmed_icons': return args.appIds.map(() => null);
               case 'recent_views': {
                 let rows = JSON.parse(sessionStorage.getItem('recent')) || [];
@@ -225,12 +226,12 @@ def mobile(browser):
               }
               case 'similar_apps': return window.project?.similar(args) ?? {target_id: args.appId, items: []};
               case 'readme_page': return window.project?.readme(args) ?? {app_id: args.appId, owner: '', repo: '', host: 'github.com',
-                variants: [], cached_at: null, failure: null, unchecked: false};
+                variants: [], kept: [], failure: null, unchecked: false};
               case 'readme_image': return window.project.image(args.url);
               case 'icon_source': return window.project.icon(args);
               case 'hand_off': window.handed = [...window.handed ?? [], args.item]; return !window.refused;
               case 'file_exports': return window.project?.exports ?? {revision: 0, tasks: []};
-              case 'start_file_export': case 'cancel_file_export': case 'save_file_export': return window.project.export(name, args.request);
+              case 'start_file_export': case 'cancel_file_export': case 'stop_saving_export': case 'save_file_export': return window.project.export(name, args.request);
               case 'apk_downloads': return downloads;
               case 'apk_installs': return installs;
               case 'preview_apk_install': {
@@ -294,7 +295,7 @@ def mobile(browser):
                 }
                 return { app_id: args.appId, release_repo: window.repo || args.appId, description: '',
                   version: window.version || 'v0.0.0-fixture', released_at: '2026-03-01', ...window.project?.detail(args.appId), changelog: window.project ? '### 新增\\n\\n- 批量发送文件夹\\n- **修复** 大文件传输中断\\n\\n完整记录见[发布页](https://example.org/releases)' : enabled ? '隔离测试包' : '固定样本 · 局域网文件传输',
-                  status: 'available', has_apk: !!window.apk, apk: window.apk, is_stale: false, cached_at: 1 };
+                  status: 'available', has_apk: !!window.apk, apk: window.apk, is_stale: false, cached_at: 1, action: window.actions?.[args.appId] ?? null, ...window.project?.release };
               case 'device_info':
                 return location.search === '?unknown' ? null :
                   { system_version: '16', abis: ['arm64-v8a', 'armeabi-v7a'] };
@@ -584,23 +585,24 @@ winget install --id LocalSend.LocalSend --source winget --accept-package-agreeme
         homepage: 'https://localsend.org/', license: 'Apache-2.0', stars: 68240, forks: 3590, category: app.category, verified: true,
         cataloged: true, source: 'remote', alternatives: ['AirDrop'], platforms: ['windows', 'macos', 'linux', 'android', 'ios']});
       const text = (id, failure = null) => ({app_id: id, owner: id.split('/')[0], repo: id.split('/')[1], host: 'github.com',
-        cached_at: failure ? 1790000000 : null, failure, unchecked: false, variants: [
-          {lang: 'zh-CN', path: 'README_zh.md', markdown: readme}, {lang: 'en-US', path: 'README.md', markdown: '# LocalSend guide\n\nShare files nearby.\n\n## Install\n\nUse a package.'}]});
+        kept: failure ? ['zh-CN', 'en-US'] : [], failure, unchecked: false, variants: [
+          {lang: 'zh-CN', path: 'README_zh.md', read_at: 1790000000, markdown: readme}, {lang: 'en-US', path: 'README.md', read_at: 1790000000, markdown: '# LocalSend guide\n\nShare files nearby.\n\n## Install\n\nUse a package.'}]});
       window.apk = {revision: 'r', abis: ['arm64-v8a', 'armeabi-v7a'], system_version: '16', package_name: 'org.localsend.localsend_app',
         package_source: 'official', incomplete: false, recommended: 'apk-64',
         candidates: [{key: 'apk-64', name: files[0].name, abi: 'arm64-v8a'}, {key: 'apk-32', name: files[1].name, abi: 'armeabi-v7a'}],
         excluded: [{name: files[2].name, abi: null, reason: 'split'}, ...files.slice(3).map(({name}) => ({name, abi: null, reason: 'not_apk'}))]};
+      window.actions = {[apps[0].id]: 'apk', [apps[1].id]: 'export', [apps[2].id]: 'apk', [apps[3].id]: 'export'};
       window.project = {
-        facts: {}, failure: null, exports: {revision: 0, tasks: []},
+        facts: {}, release: {}, failure: null, exports: {revision: 0, tasks: []},
         similar: ({appId}) => ({target_id: appId, items: appId === apps[0].id ? apps.slice(1, 4).map((app, i) => ({...app,
           reasons: [[{kind: 'keywords', tokens: ['文件传输', '局域网']}], [{kind: 'owner', owner: 'x'}], [{kind: 'category', category: 'network'}]][i]})) : []}),
         readme: ({appId}) => text(appId, project.failure),
         image: url => url.includes('missing') ? null : url.includes('badge') ? picture('badge', 90, 20)
           : url.includes('settings') ? picture('设置页', 480, 900) : picture('主界面', 1200, 700),
-        icon: ({appId, next}) => ({app_id: appId, image: null, source: 'docs', level: next ? 5 : 4, total: 5, can_cycle: true}),
+        icon: ({appId, mode}) => ({app_id: appId, image: null, source: 'docs', level: mode === 'next' ? 5 : 4, total: 5, can_cycle: true}),
         detail: id => ({version: 'v1.17.0',
           project: {...facts(apps.find(app => app.id === id)), ...project.facts},
-          files: {page: 'https://github.com/' + id + '/releases', revision: 'r', incomplete: !!project.partial, files}}),
+          files: {page: 'https://github.com/' + id + '/releases', revision: 'r', incomplete: !!project.partial, private: project.partial === 'private', files}, ...project.release}),
         export(name, request) {
           const old = project.exports.tasks[0];
           const source = files.find(item => item.key === (request.fileKey ?? old.file_key));
@@ -615,6 +617,8 @@ winget install --id LocalSend.LocalSend --source winget --accept-package-agreeme
           return project.exports;
         },
       };
+      // Rows were already labelled from an empty device.
+      window.dispatchEvent(new Event('yezi://catalog-changed'));
     }""".replace("apps", "catalog"))
 
 
@@ -727,17 +731,20 @@ def detail_scenarios(page, wait, tap, capture):
     page.wait_for_function("top => Math.abs(document.querySelector('main:not([hidden])').scrollTop - top) < 2", arg=before)
 
     # Narrow with large text, cached text, a local project outside the catalog.
-    page.evaluate("project.failure = 'rate-limited'; project.partial = true;"
+    page.evaluate("project.failure = 'rate-limited'; project.partial = 'private';"
+                  "project.release = {status: 'unavailable', is_stale: true, failure: 'rate-limited'};"
                   "project.facts = {name: 'extraordinarily-long-repository-name-without-breaks', verified: false, source: 'local', cataloged: false}")
     size(320, 568, "1.4")
     main.evaluate("m => m.scrollTop = 0")
     tap("刷新详情")
     wait("未能更新 README")
+    wait("发布信息请求失败：请求过于频繁")
     boxes = text_fits()
     assert all(inner > outer for _, inner, outer in boxes) and len(boxes) == 2, boxes
     states("large")
     tap(re.compile("^构建文件"))
     section("构建文件")
+    wait("私有仓库的文件需要登录凭据")
     capture("files-large")
     page.emulate_media(color_scheme="dark")
     section("README")
@@ -753,8 +760,13 @@ def detail_scenarios(page, wait, tap, capture):
     page.emulate_media(color_scheme="light")
     page.go_back()
     wait("继续查看")
-    main.get_by_role("region", name="继续查看").evaluate("node => node.scrollIntoView()")
+    region = main.get_by_role("region", name="继续查看")
+    region.evaluate("node => node.scrollIntoView()")
     capture("recent")
+    size(320, 568, "1.4")
+    region.evaluate("node => node.scrollIntoView()")
+    capture("recent-large")
+    size(390, 844)
     tap("清空浏览记录")
     expect(main.get_by_text("继续查看")).to_have_count(0)
 

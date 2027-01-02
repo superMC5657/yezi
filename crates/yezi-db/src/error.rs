@@ -88,6 +88,10 @@ pub enum AppError {
 
     #[error("{0}")]
     Http(String),
+
+    /// 远程读取失败，保留来源给出的原因。
+    #[error("{0}")]
+    Fetch(yezi_model::FetchFailure),
 }
 
 impl AppError {
@@ -134,7 +138,15 @@ impl AppError {
             Self::Io(_) => AppErrorKind::Io,
             Self::Json(_) => AppErrorKind::Json,
             Self::Http(_) => AppErrorKind::Http,
-            Self::Message(_) => AppErrorKind::Other,
+            Self::Message(_) | Self::Fetch(_) => AppErrorKind::Other,
+        }
+    }
+
+    /// 远程读取失败的原因。其他错误没有。
+    pub fn fetch_kind(&self) -> Option<yezi_model::FetchErrorKind> {
+        match self {
+            Self::Fetch(failure) => Some(failure.kind),
+            _ => None,
         }
     }
 
@@ -171,7 +183,7 @@ impl From<String> for AppError {
 
 impl From<yezi_model::FetchFailure> for AppError {
     fn from(failure: yezi_model::FetchFailure) -> Self {
-        Self::Message(failure.message)
+        Self::Fetch(failure)
     }
 }
 

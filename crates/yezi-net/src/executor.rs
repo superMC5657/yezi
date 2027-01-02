@@ -72,6 +72,16 @@ impl HttpError {
         matches!(self, Self::Timeout) || matches!(self, Self::Transport(e) if e.is_timeout())
     }
 
+    /// 供界面区分提示的失败原因。
+    pub fn failure_kind(&self) -> yezi_model::FetchErrorKind {
+        use yezi_model::FetchErrorKind::*;
+        match self {
+            e if e.is_timeout() => Timeout,
+            Self::Transport(_) | Self::Client(_) => Network,
+            _ => Unavailable,
+        }
+    }
+
     fn retry_transport(&self) -> bool {
         self.is_timeout() || matches!(self, Self::Transport(e) if e.is_connect())
     }
@@ -142,6 +152,15 @@ impl HttpResponse {
             truncated: false,
         }
     }
+}
+
+/// 响应头表明请求因配额被拒。
+pub fn quota_refused(status: u16, headers: &HeaderMap) -> bool {
+    let exhausted = headers
+        .get("x-ratelimit-remaining")
+        .is_some_and(|v| v == "0");
+    status == 429
+        || (status == 403 && (exhausted || headers.contains_key(reqwest::header::RETRY_AFTER)))
 }
 
 pub fn success_body(resp: &Response) -> BodyMode {

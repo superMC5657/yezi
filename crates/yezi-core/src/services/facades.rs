@@ -247,6 +247,15 @@ impl DetailFacade {
         super::catalog_detail::browse_android_detail(&self.state, app_id, mode, device).await
     }
 
+    /// 列表行可用的动作，与详情页的结论相同，按请求顺序返回。只读本机有效期内的详情，不联网。
+    pub async fn cached_actions(
+        &self,
+        ids: Vec<String>,
+        device: Option<super::AndroidDevice>,
+    ) -> AppResult<Vec<Option<super::BrowseAction>>> {
+        super::catalog_detail::cached_actions(self.state.clone(), ids, device).await
+    }
+
     /// 正文和语言变体。超出 `budget` 时返回本机正文并注明超时。
     pub async fn readme(
         &self,
@@ -985,10 +994,8 @@ impl SocialFacade {
         super::history::open_recent_view(&self.state, app_id)
     }
 
-    pub async fn clear_recent_views(&self) -> AppResult<()> {
-        self.state
-            .scope(super::history::clear_recent_views(&self.state))
-            .await
+    pub fn clear_recent_views(&self) -> AppResult<()> {
+        super::history::clear_recent_views(&self.state)
     }
 
     pub fn watch_app(&self, app_id: &str) -> AppResult<bool> {
@@ -1445,6 +1452,11 @@ impl IconsFacade {
                 app_id.to_string(),
             ))
             .await
+    }
+
+    /// 本机记录的图标来源，不联网。
+    pub fn saved_icon_source(&self, app_id: &str) -> AppResult<Option<IconCycleResult>> {
+        crate::icons::saved_icon_source(self.state.as_ref(), app_id)
     }
 
     pub async fn restore_or_fetch_icon_cycle(&self, app_id: &str) -> AppResult<IconCycleResult> {

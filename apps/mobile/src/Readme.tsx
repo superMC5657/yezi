@@ -3,7 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import {
   jumpToReadme, readmeAlerts, readmeBases, renderReadme, useReadmeDocument,
 } from '../../tauri/src/components/AppDetailModal/readmeRender';
-import { formatCheckedAt } from './format';
+import { fetchReason, formatCheckedAt } from './format';
 import { Loading, Notice } from './components';
 import type { Gallery } from './ImagePreview';
 import { Markdown } from './Markdown';
@@ -25,12 +25,14 @@ export function useRendered(markdown: string, { owner, repo, host }: Repository)
   return { ...rendered, pending };
 }
 
-const failures: Record<NonNullable<ReadmePage['failure']>, () => string> = {
-  network: () => t('网络不可用', 'Network unavailable'),
-  timeout: () => t('读取超时', 'The request timed out'),
-  'rate-limited': () => t('请求过于频繁，请稍后重试', 'Too many requests. Try again later'),
-  unavailable: () => t('托管源暂时无法返回正文', 'The host could not return the text'),
-};
+/** Says which copy is on screen when something could not be read. */
+function shownCopy(page: ReadmePage, { lang, read_at }: ReadmePage['variants'][number], failed: boolean) {
+  if (!failed && !page.kept.includes(lang))
+    return t('当前语言已是最新，其他语言没有读到。', ' This language is up to date. Another one could not be read.');
+  return read_at
+    ? t(`当前显示 ${formatCheckedAt(read_at)} 保存的正文。`, ` Showing the text saved at ${formatCheckedAt(read_at)}.`)
+    : t('当前显示已保存的正文。', ' Showing the saved text.');
+}
 
 const languageName = (lang: string) => lang === 'zh-CN' ? shared('readme', 'lang_zh')
   : lang === 'en-US' ? shared('readme', 'lang_en') : t('原文', 'Original');
@@ -70,7 +72,7 @@ export function Readme({ readme, online, settled, language, setLanguage, openIma
   if (!next.pending) shown.current = next;
   const { html, headings } = shown.current;
   const waiting = loading || !settled;
-  const reason = failed ? t('读取失败', 'Could not load it') : page?.failure && failures[page.failure]();
+  const reason = failed ? t('读取失败', 'Could not load it') : page?.failure && fetchReason[page.failure]();
 
   return <section aria-labelledby="readme-title" className="readme-page">
     <div className="readme-heading">
@@ -83,9 +85,7 @@ export function Readme({ readme, online, settled, language, setLanguage, openIma
     </div>
     {!waiting && reason && <Notice retry={retry} subject="README">
       {t('未能更新 README：', 'README was not updated: ')}{reason}{t('。', '.')}
-      {variant && (page?.cached_at
-        ? t(`当前显示 ${formatCheckedAt(page.cached_at)} 保存的正文。`, ` Showing the text saved at ${formatCheckedAt(page.cached_at)}.`)
-        : t('当前显示已保存的正文。', ' Showing the saved text.'))}
+      {variant && shownCopy(page!, variant, failed)}
     </Notice>}
     {variant ? <>
       {headings.length > 1 && <Outline key={variant.lang} headings={headings}

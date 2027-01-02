@@ -164,6 +164,7 @@ mod tests {
                     lang: "en-US".into(),
                     path: "README.md".into(),
                     markdown: markdown.into(),
+                    read_at: None,
                 }],
                 3600,
             );

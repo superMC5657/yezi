@@ -55,7 +55,11 @@ const messages: Record<string, () => string> = {
 const message = (code: unknown) => typeof code === 'string' && Object.prototype.hasOwnProperty.call(messages, code)
   ? messages[code]() : t('无法确认操作结果，请查看最新状态。', 'Can\'t confirm the result. Check the latest status.');
 
-function Task({ task, exports, retry }: { task: ExportTask; exports: Exports; retry?: () => void }) {
+function Task({ task, exports, retry, older }: {
+  task: ExportTask; exports: Exports; retry?: () => void;
+  /** The release has changed since. The core refuses to save such a file, so it can only be discarded. */
+  older?: boolean;
+}) {
   const { status, received, total } = task;
   const busy = exports.pending.has(task.file_key);
   const stopping = exports.pending.has('cancel:' + task.attempt_id);
@@ -75,8 +79,9 @@ function Task({ task, exports, retry }: { task: ExportTask; exports: Exports; re
     {digest && <p>{digest}</p>}
     {task.sha256 && status !== 'downloading' && <p className="file-hash"><bdi>{task.sha256}</bdi></p>}
     {task.reason && <p>{message(task.reason)}</p>}
+    {older && status === 'ready' && <p>{t('发布已变化，这个文件不能再保存。请重新下载当前版本。', 'The release has changed, so this file can no longer be saved. Download the current one again.')}</p>}
     <div className="file-actions">
-      {status === 'ready' && <button className="btn-fluent btn-primary" disabled={busy || exports.readFailed}
+      {status === 'ready' && !older && <button className="btn-fluent btn-primary" disabled={busy || exports.readFailed}
         onClick={() => exports.save(task)}>{t('保存到…', 'Save to…')}</button>}
       {(status === 'downloading' || status === 'saving') && <button className="btn-fluent btn-fill" disabled={stopping}
         onClick={() => exports.cancel(task)}>{status === 'saving' ? t('取消保存', 'Cancel saving') : shared('installed', 'cancel_download')}</button>}
@@ -155,6 +160,7 @@ export function ReleaseFiles({ id, detail, exports, usable }: {
       {open && !!files.length && <>
         <p className="caption">{t('来自 ', 'From ')}<ExternalLink url={list?.page}>{detail.release_repo} · {detail.version}</ExternalLink></p>
         <p className="caption">{!canExport ? t('此平台仅供查看，不支持导出文件。', 'This platform shows the list but can\'t export files.')
+          : list?.private ? t('私有仓库的文件需要登录凭据，请前往发布页下载。', 'Files of a private repository need your credentials. Download them from the release page.')
           : list?.moved_to ? movedNote(list.moved_to)
           : fresh ? t('仅下载会把文件保存到你选择的位置，不会安装。', 'Download only saves a file where you choose. It is never installed.')
             : t('文件信息不完整或已过期，刷新详情后才能下载。', 'File details are incomplete or expired. Refresh the details before downloading.')}</p>
@@ -166,7 +172,7 @@ export function ReleaseFiles({ id, detail, exports, usable }: {
       {!!older.length && <ul className="release-file-list">{older.map(task => <li key={task.attempt_id}>
         <bdi>{task.file_name}</bdi>
         <p>{t('来自其他版本 ', 'From another release ')}<bdi>{task.release_repo}</bdi> · <bdi>{task.version}</bdi></p>
-        <Task task={task} exports={exports} />
+        <Task task={task} exports={exports} older />
       </li>)}</ul>}
     </div>
   </section>;

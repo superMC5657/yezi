@@ -6,7 +6,8 @@ import type { CatalogRow, StartupSnapshot } from './commands';
 /** Projects opened on this device. A view counts when the user opens it, not when the page is rebuilt. */
 export function useRecent(snapshot: StartupSnapshot | undefined, account: number) {
   const [apps, setApps] = useState<CatalogRow[]>([]);
-  const [failed, setFailed] = useState(false);
+  /** A failed clear leaves the list as it was. A failed read means it may be missing recent entries. */
+  const [failed, setFailed] = useState<'read' | 'clear'>();
   const revision = useRef(0);
   const reader = useRef(account);
 
@@ -23,14 +24,14 @@ export function useRecent(snapshot: StartupSnapshot | undefined, account: number
       const rows = await project.recent(change);
       if (token !== revision.current) return;
       setApps(rows);
-      setFailed(false);
+      setFailed(undefined);
     } catch {
-      if (token === revision.current && change === 'clear') setFailed(true);
+      if (token === revision.current) setFailed(change === 'clear' ? 'clear' : 'read');
     }
   }
   useEffect(() => { if (snapshot) void send(); }, [snapshot, account]);
 
-  return { apps, failed, record: (id: string) => void send({ open: id }), clear: () => void send('clear') };
+  return { apps, failed, record: (id: string) => void send({ open: id }), clear: () => void send('clear'), reload: () => void send() };
 }
 
 export type Recent = ReturnType<typeof useRecent>;

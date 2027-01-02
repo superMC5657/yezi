@@ -1,7 +1,7 @@
 use super::readme_parse::{select_readme_candidates, ContentsEntry, GitTreeResponse};
 use crate::github::{CatalogService, GITHUB_API_BASE};
 use crate::models::ReadmeVariant;
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
+use reqwest::header::{HeaderValue, ACCEPT};
 use yezi_model::FetchErrorKind;
 
 /// GitHub 对默认分支最新提交的引用，列目录和取正文都不必先查分支名。
@@ -74,32 +74,36 @@ async fn readme_api_get(
     cap: usize,
     ctx: &str,
 ) -> Result<yezi_net::executor::HttpResponse, yezi_net::executor::HttpError> {
-    use yezi_net::executor::{send, success_body};
+    use yezi_net::executor::send;
     let auth_attempt = yezi_net::signals::AuthAttempt::for_headers(None, headers);
     let quota = yezi_net::signals::QuotaAttempt::for_headers(None, "github.com", headers);
     let quota_order = quota.order();
     send(request.headers(headers.clone()), timeout, cap, |resp| {
         quota.observe(quota_order, resp.status().as_u16(), resp.headers());
         auth_attempt.check_401(resp.status().as_u16(), ctx);
-        success_body(resp)
+        readme_body(resp)
     })
     .await
 }
 
-fn transport_failure(error: &yezi_net::executor::HttpError) -> FetchErrorKind {
-    use yezi_net::executor::HttpError;
-    match error {
-        e if e.is_timeout() => FetchErrorKind::Timeout,
-        HttpError::Transport(_) | HttpError::Client(_) => FetchErrorKind::Network,
-        _ => FetchErrorKind::Unavailable,
-    }
-}
-
-fn status_failure(status: u16, headers: &HeaderMap) -> FetchErrorKind {
-    if crate::github::http::quota_refused(status, headers) {
+/// 非成功响应的原因，与搜索和详情使用同一套判断。
+fn status_failure(resp: &yezi_net::executor::HttpResponse) -> FetchErrorKind {
+    use crate::github::http::{quota_refused, quota_refused_by_body};
+    let status = resp.status().as_u16();
+    if quota_refused(status, resp.headers()) || quota_refused_by_body(status, &resp.body) {
         FetchErrorKind::RateLimited
     } else {
         FetchErrorKind::Unavailable
+    }
+}
+
+/// 拒绝访问时多读一小段正文，其他失败不读。
+fn readme_body(resp: &reqwest::Response) -> yezi_net::executor::BodyMode {
+    use yezi_net::executor::{success_body, BodyMode};
+    if resp.status() == reqwest::StatusCode::FORBIDDEN {
+        BodyMode::PrefixUntil(|body| body.len() >= crate::github::http::REFUSAL_BODY_BYTES)
+    } else {
+        success_body(resp)
     }
 }
 
@@ -410,14 +414,14 @@ async fn list_root_files(
                 resp.status().as_u16(),
                 &format!("op=readme-contents owner={owner} repo={repo}"),
             );
-            yezi_net::executor::success_body(resp)
+            readme_body(resp)
         },
     )
     .await;
     // A successful listing with an unreadable body is not a missing endpoint.
     let failure = match contents {
-        Err(error) if got_success => return Err(transport_failure(&error)),
-        Err(error) => transport_failure(&error),
+        Err(error) if got_success => return Err(error.failure_kind()),
+        Err(error) => error.failure_kind(),
         Ok(resp) if resp.status().is_success() => {
             let Ok(entries) = resp.json::<Vec<ContentsEntry>>() else {
                 return Ok(Vec::new());
@@ -428,7 +432,7 @@ async fn list_root_files(
                 .filter_map(|e| root_file(e.path.or(e.name), e.sha))
                 .collect());
         }
-        Ok(resp) => status_failure(resp.status().as_u16(), resp.headers()),
+        Ok(resp) => status_failure(&resp),
     };
 
     // 回退：非递归 git trees 直接列根目录，逐段 percent-encoding 并限制响应体积。
@@ -509,8 +513,8 @@ async fn fetch_readme_text(
                 return Ok(Some(text));
             }
         }
-        Ok(resp) => failure = Some(status_failure(resp.status().as_u16(), resp.headers())),
-        Err(error) => failure = Some(transport_failure(&error)),
+        Ok(resp) => failure = Some(status_failure(&resp)),
+        Err(error) => failure = Some(error.failure_kind()),
     }
 
     // 测试模式（api_base 覆写）不打真实 raw 域，避免单测外网依赖。
@@ -681,6 +685,7 @@ impl CatalogService {
                 lang,
                 path,
                 markdown,
+                read_at: Some(crate::now_secs()),
             });
         }
         Ok(out)
@@ -943,6 +948,7 @@ mod tests {
             lang: "zh-CN".to_string(),
             path: "README.zh-CN.md".to_string(),
             markdown: "# 中文".to_string(),
+            read_at: None,
         }];
         // ttl_secs = 0 不入缓存也不命中（含根目录列表）
         memo.store_readme_variants_memo(id, &variants, 0);

@@ -5,11 +5,14 @@ import { buildAppRepoUrl, formatHomepageDisplay, resolveExternalHomepageUrl } fr
 import { formatStars } from '../../tauri/src/utils/formatStars';
 import { catalog, usableApk, type Detail, type ProjectFacts } from './catalog';
 import type { CatalogRow } from './commands';
-import { AppIcon, forgeName, IconRevision, Loading, Notice, type OpenApp } from './components';
+import { setAction } from './actions';
+import { AppIcon, forgeName, Loading, Notice, type OpenApp } from './components';
+import { fetchError, type FetchError } from './discover';
 import { AccountEntry } from './Account';
 import { ApkPicker } from './ApkPicker';
 import { DetailDownload, TaskReadErrors } from './Downloads';
 import { ExternalLink } from './ExternalLink';
+import { fetchReason } from './format';
 import { chooseIcon } from './icons';
 import { ImagePreview, type Gallery } from './ImagePreview';
 import { LinkButton, type ManagementTarget } from './InstalledApps';
@@ -17,6 +20,7 @@ import { Markdown } from './Markdown';
 import { Platform, project, type IconChoice } from './project';
 import { Readme, useRendered, type Repository } from './Readme';
 import { ReleaseFiles } from './ReleaseFiles';
+import { Revision } from './revision';
 import { Similar } from './Similar';
 import type { Downloads } from './useDownloads';
 import type { Exports } from './useExports';
@@ -34,6 +38,7 @@ function useDetail(id: string, automatic: boolean, offline: boolean, refreshOnOp
   const [detail, setDetail] = useState<Detail>();
   const [choice, select] = useState<string>();
   const [failed, setFailed] = useState(false);
+  const [reason, setReason] = useState<FetchError | null>(null);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [refreshes, setRefreshes] = useState(Number(refreshOnOpen));
@@ -45,6 +50,7 @@ function useDetail(id: string, automatic: boolean, offline: boolean, refreshOnOp
     let current = true;
     setLoading(true);
     setFailed(false);
+    setReason(null);
     function apply(row?: Detail) {
       setDetail(row);
       select(key => key && usableApk(row)?.candidates.some(file => file.key === key) ? key : undefined);
@@ -68,6 +74,7 @@ function useDetail(id: string, automatic: boolean, offline: boolean, refreshOnOp
         }
         const latest = await (refresh?.request ?? catalog.detail(id, 'normal'));
         if (!current) return;
+        setReason(latest.failure ?? null);
         // A stale snapshot has no revision. Check the committed result once, without another fetch.
         if (resumed && local?.apk?.incomplete && usableApk(latest)) {
           const committed = await catalog.detail(id, 'cached');
@@ -91,10 +98,11 @@ function useDetail(id: string, automatic: boolean, offline: boolean, refreshOnOp
         setFailed(latest.status === 'unavailable');
       }
     }
-    read().catch(() => {
+    read().catch(error => {
       if (current) {
         select(undefined);
         setFailed(true);
+        setReason(fetchError(error));
       }
     })
       .finally(() => {
@@ -107,7 +115,7 @@ function useDetail(id: string, automatic: boolean, offline: boolean, refreshOnOp
 
   const retry = () => setAttempt(value => value + 1);
   return {
-    detail, failed, loading, choice, select, retry, refreshes,
+    detail, failed, reason, loading, choice, select, retry, refreshes,
     refresh: () => { manual.current = {}; setRefreshes(value => value + 1); retry(); },
   };
 }
@@ -130,25 +138,34 @@ function useRestoredScroll(top?: number) {
   return page;
 }
 
-/** Projects outside the catalog may have several usable icons. The choice is kept on this device. */
-function IconSource({ app, online }: { app: CatalogRow; online: boolean }) {
-  const key = useContext(IconRevision) + ':' + app.id;
+/**
+ * Projects outside the catalog may have several usable icons. The choice is kept on this device, so it is also
+ * shown offline and on pages that read nothing by themselves. Changing it only needs a connection.
+ */
+function IconSource({ app, online, offline }: { app: CatalogRow; online: boolean; offline: boolean }) {
+  const key = useContext(Revision) + ':' + app.id;
   const [choice, setChoice] = useState<IconChoice>();
   const [state, setState] = useState<'busy' | 'failed' | 'only'>();
+  const [unread, setUnread] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const latest = useRef(0);
   useEffect(() => {
-    if (!online) return;
     const token = ++latest.current;
-    project.iconSource(app.id, false).then(found => {
-      if (token === latest.current && found.app_id === app.id) setChoice(found);
-    }, () => {});
+    async function read() {
+      const own = () => token === latest.current;
+      const show = (found: IconChoice) => { if (own() && found.app_id === app.id) { setChoice(found); setUnread(false); } };
+      await project.iconSource(app.id, 'cached').then(show, () => { if (own()) setUnread(true); });
+      // A first source may take a while to find. A failure keeps what this device knows.
+      if (online && own()) await project.iconSource(app.id, 'normal').then(show, () => {});
+    }
+    void read();
     return () => { latest.current++; };
-  }, [app.id, online]);
+  }, [app.id, online, attempt]);
   async function next() {
     const token = ++latest.current;
     setState('busy');
     try {
-      const found = await project.iconSource(app.id, true);
+      const found = await project.iconSource(app.id, 'next');
       if (token !== latest.current || found.app_id !== app.id) return;
       setChoice(found);
       chooseIcon(key, found.image);
@@ -157,11 +174,16 @@ function IconSource({ app, online }: { app: CatalogRow; online: boolean }) {
       if (token === latest.current) setState('failed');
     }
   }
-  if (!choice?.can_cycle || choice.level < 1 || choice.level > 5) return null;
+  const retry = () => setAttempt(value => value + 1);
+  if (unread && !choice) return <div><dt>{t('图标来源', 'Icon source')}</dt><dd>
+    <span role="alert">{t('读取失败', 'Could not load it')}</span>
+    <button className="btn-fluent btn-fill" aria-label={`${shared('categories', 'retry')} ${t('图标来源', 'Icon source')}`} onClick={retry}>{shared('categories', 'retry')}</button>
+  </dd></div>;
+  if (!choice?.can_cycle) return null;
   const level = choice.level as 1 | 2 | 3 | 4 | 5;
   return <div><dt>{t('图标来源', 'Icon source')}</dt><dd>
-    <span>{shared('detail', `icon_level_${level}`)}</span>
-    <button className="btn-fluent btn-fill" disabled={!online || state === 'busy'} aria-busy={state === 'busy'} onClick={next}>
+    <span>{level >= 1 && level <= 5 ? shared('detail', `icon_level_${level}`) : t('尚未确定', 'Not decided yet')}</span>
+    <button className="btn-fluent btn-fill" disabled={offline || state === 'busy'} aria-busy={state === 'busy'} onClick={next}>
       {t('换一个', 'Change')}</button>
     {state === 'only' && <span role="status">{t('没有其他可用图标', 'No other icon is available')}</span>}
     {state === 'failed' && <span role="alert">{t('未能更换，保留原图标', 'Couldn\'t change it. The icon is unchanged.')}</span>}
@@ -194,12 +216,14 @@ export function DetailPage({
   previewing: boolean; preview: () => void;
 }) {
   const platform = useContext(Platform);
-  const { detail, failed, loading, choice, select, refresh, refreshes, retry } = useDetail(app.id, automatic, offline, refreshOnOpen, revision);
+  const { detail, failed, reason, loading, choice, select, refresh, refreshes, retry } = useDetail(app.id, automatic, offline, refreshOnOpen, revision);
   const online = automatic && !offline;
   const facts = detail?.project;
   const forge = facts?.forge ?? app.forge ?? 'github';
   const github = forge === 'github';
   const readme = useReadme({ id: app.id, online, refreshes, revision, stamp: github ? null : detail?.cached_at ?? null });
+  const scope = useContext(Revision);
+  useEffect(() => { if (detail && !loading) setAction(scope, app.id, detail.action ?? null); }, [scope, app.id, detail, loading]);
   const page = useRestoredScroll(scroll);
   const [gallery, setGallery] = useState<Gallery>();
   // A rebuilt page has no pictures yet. Drop the entry instead of showing an empty preview.
@@ -252,7 +276,9 @@ export function DetailPage({
     {!loading && offline && (failed && !cached
       ? <Notice retry={retry}>{t('当前离线，无法读取缓存详情，显示本地概要', 'Offline. Can\'t read cached details. Showing the local summary.')}</Notice>
       : <Notice offline>{t('当前离线，', 'Offline. ')}{failed && t('刷新失败，', 'Refresh failed. ')}{cached ? t('显示缓存详情', 'Showing cached details.') : t('显示本地概要', 'Showing the local summary.')}</Notice>)}
-    {!loading && failed && !offline && <Notice>{t('发布信息请求失败，', 'Couldn\'t load release information. ')}{cached ? t('显示缓存详情', 'Showing cached details.') : t('显示本地概要', 'Showing the local summary.')}</Notice>}
+    {!loading && failed && !offline && <Notice retry={refresh} subject={t('发布信息', 'release information')}>{reason
+      ? t(`发布信息请求失败：${fetchReason[reason]()}。`, `Couldn't load release information: ${fetchReason[reason]()}. `)
+      : t('发布信息请求失败，', 'Couldn\'t load release information. ')}{cached ? t('显示缓存详情', 'Showing cached details.') : t('显示本地概要', 'Showing the local summary.')}</Notice>}
     {detail?.is_stale && <p className="caption" role="status">{t('缓存已过期，发布信息可能有变化。', 'Cached details have expired. Release information may have changed.')}</p>}
     {!loading && detail?.status === 'uncached' && !failed &&
       <p className="caption">{t('详情尚未缓存，联网后可刷新。', 'No cached details yet. Connect to the internet to refresh.')}</p>}
@@ -286,9 +312,9 @@ export function DetailPage({
       </>}
       {!!platforms?.length && <div><dt>{t('支持平台', 'Platforms')}</dt><dd>{platforms.map(platformLabel).join(', ')}</dd></div>}
       {!!facts?.alternatives.length && <div><dt>{t('可替代', 'Alternative to')}</dt><dd>{facts.alternatives.join(', ')}</dd></div>}
-      {facts && !facts.cataloged && <IconSource app={app} online={online} />}
+      {facts && !facts.cataloged && <IconSource app={app} online={online} offline={offline} />}
     </dl>
-    <Similar id={app.id} revision={revision} open={open} online={online} />
+    <Similar id={app.id} revision={revision} stamp={detail?.cached_at ?? null} open={open} online={online} />
     <Readme readme={readme} online={online} settled={github || !loading} language={readmeLanguage} setLanguage={setReadmeLanguage} openImage={openImage} />
     {previewing && gallery && <ImagePreview gallery={gallery} clipboard={!!platform?.clipboard} />}
   </div>;

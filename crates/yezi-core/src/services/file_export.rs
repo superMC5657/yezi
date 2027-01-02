@@ -1,10 +1,13 @@
 //! 当前发布文件的下载和导出。文件先存入应用私有目录，核对后再写到用户选定的位置。
 //!
 //! 与 APK 安装互不相通：不写下载回执、安装会话或已装记录，所用的键也不能选中 APK。
-//! 任务只属于本次运行，重新启动时清空私有目录。
-use super::catalog_detail::browse::files::{self, Source};
+//! 任务只属于本次运行，启动后首次访问任务表时清空私有目录。
+use super::{
+    catalog_detail::browse::files::{self, Source},
+    private_file::{check_basis, storage_error, valid_id, Fault, STORAGE},
+};
 use crate::{
-    models::{ApkChecksum, ReleaseAsset},
+    models::{AssetChecksum, ReleaseAsset},
     repositories::detail_service,
     runtime::CoreRuntime,
     AppState,
@@ -23,7 +26,6 @@ use yezi_net::transfer::{self, PrivateError};
 
 type Result<T> = std::result::Result<T, &'static str>;
 const STALE: &str = "file_changed";
-const STORAGE: &str = "storage_failed";
 const PART: &str = "transfer.part";
 /// 壳只按任务编号读取这个文件，不接收路径。
 const READY: &str = "ready.bin";
@@ -90,6 +92,8 @@ pub struct ExportFile {
     pub attempt_id: String,
     pub file_name: String,
     pub bytes: u64,
+    /// 本次保存的编号。取消只作用于这一次，同一文件可以再次保存。
+    pub save: u64,
 }
 
 /// 系统选择器和写入的结果，由壳按实际写出的字节填写。
@@ -108,6 +112,20 @@ impl Task {
         matches!(self.status, Status::Downloading | Status::Saving)
     }
 
+    fn fault(&mut self, fault: Fault) -> &'static str {
+        let reason = fault.reason();
+        match fault {
+            Fault::Conflict => self.digest = Digest::Conflict,
+            Fault::Unavailable => self.digest = Digest::Unavailable,
+            Fault::Mismatch(actual) => {
+                self.digest = Digest::Mismatch;
+                self.sha256 = Some(actual);
+            }
+            Fault::Other(_) => {}
+        }
+        reason
+    }
+
     fn fail(&mut self, reason: &'static str) {
         self.status = match reason {
             "network_failed" | "no_space" | STORAGE | "interrupted" => Status::Failed,
@@ -122,25 +140,18 @@ pub(crate) struct Registry {
     revision: u64,
     tasks: Vec<Task>,
     running: HashMap<String, watch::Sender<bool>>,
+    saves: u64,
+    saving: HashMap<String, Save>,
+}
+
+/// 正在进行的一次保存。复核期间也能取消，此时还没有打开系统选择器。
+struct Save {
+    number: u64,
+    cancelled: bool,
 }
 
 fn root(state: &AppState) -> PathBuf {
     state.data_dir.join("file-exports")
-}
-
-fn valid_id(id: &str) -> bool {
-    id.len() == 32
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
-
-fn storage_error(e: io::Error) -> &'static str {
-    if e.kind() == io::ErrorKind::StorageFull {
-        "no_space"
-    } else {
-        STORAGE
-    }
 }
 
 fn discard(dir: &Path) {
@@ -262,6 +273,7 @@ impl Registry {
             task,
             dir,
             stop,
+            trace: yezi_net::z_log::new_trace_id(),
             started: std::time::Instant::now(),
         };
         Ok((attempt, inventory, source, self.snapshot()))
@@ -290,7 +302,14 @@ impl Registry {
         .unwrap_or(false)
     }
 
-    /// 取消下载，或放弃已下载但未保存的文件。正在写出时由壳中止写入。
+    /// 取消正在进行的保存，文件仍留在私有目录。返回需要由壳中止写入的那一次。
+    fn stop_saving(&mut self, id: &str) -> Option<u64> {
+        let save = self.saving.get_mut(id)?;
+        save.cancelled = true;
+        Some(save.number)
+    }
+
+    /// 取消下载，或放弃已下载但未保存的文件。不影响正在进行的保存。
     fn cancel(&mut self, state: &AppState, id: &str) {
         if let Some(signal) = self.running.remove(id) {
             signal.send_replace(true);
@@ -310,6 +329,7 @@ struct Attempt {
     task: Task,
     dir: PathBuf,
     stop: watch::Receiver<bool>,
+    trace: String,
     started: std::time::Instant,
 }
 
@@ -317,7 +337,7 @@ impl Attempt {
     async fn run<F: Future<Output = std::result::Result<(u64, String), PrivateError>>>(
         &mut self,
         source: Source,
-        checksum: impl Future<Output = (Option<String>, ApkChecksum)>,
+        checksum: impl Future<Output = (Option<String>, AssetChecksum)>,
         fetch: impl FnOnce(ReleaseAsset, PathBuf, watch::Receiver<bool>) -> F,
     ) -> Result<()> {
         let mut asset = source.asset;
@@ -327,37 +347,14 @@ impl Attempt {
             _ = transfer::wait_cancelled(Some(&mut stop)) => return Err("cancelled"),
             found = checksum => found,
         };
-        match (basis, &sha256) {
-            (ApkChecksum::Available, Some(_)) | (ApkChecksum::Absent, None) => {}
-            (ApkChecksum::Conflict, _) => {
-                self.task.digest = Digest::Conflict;
-                return Err("digest_conflict");
-            }
-            _ => {
-                self.task.digest = Digest::Unavailable;
-                return Err("digest_unavailable");
-            }
-        }
+        check_basis(basis, sha256.as_deref()).map_err(|fault| self.task.fault(fault))?;
         asset.sha256 = sha256;
         let proven = asset.sha256.is_some();
         let size = asset.size_bytes;
         let part = self.dir.join(PART);
         let (received, sha) = fetch(asset, part.clone(), self.stop.clone())
             .await
-            .map_err(|err| match err {
-                PrivateError::Network => "network_failed",
-                PrivateError::Storage(e) => storage_error(e),
-                PrivateError::Cancelled => "cancelled",
-                PrivateError::InvalidDigest => {
-                    self.task.digest = Digest::Unavailable;
-                    "digest_unavailable"
-                }
-                PrivateError::Mismatch { actual, .. } => {
-                    self.task.digest = Digest::Mismatch;
-                    self.task.sha256 = Some(actual);
-                    "digest_mismatch"
-                }
-            })?;
+            .map_err(|err| self.task.fault(err.into()))?;
         if received == 0 || (size > 0 && received != size) {
             return Err("network_failed");
         }
@@ -415,6 +412,7 @@ impl Drop for Attempt {
         }
         let mut event = yezi_net::z_log::WideEvent::new("download", "export_finished")
             .with_started(self.started);
+        event.field("t", &self.trace);
         event.field("result", format_args!("{:?}", self.task.status));
         match self.task.reason {
             Some(reason) => {
@@ -430,6 +428,8 @@ impl Drop for Attempt {
 struct Saving {
     state: Arc<AppState>,
     id: String,
+    trace: String,
+    started: std::time::Instant,
     open: bool,
 }
 
@@ -441,7 +441,11 @@ impl Saving {
 
     fn apply(&self, f: impl FnOnce(&mut Task)) {
         let _ = Registry::access(&self.state, |r| {
-            r.update(&self.id, Status::Saving, f);
+            r.saving.remove(&self.id);
+            r.update(&self.id, Status::Saving, |task| {
+                f(task);
+                self.log(task);
+            });
             if r.tasks
                 .iter()
                 .any(|t| t.attempt_id == self.id && t.status != Status::Ready)
@@ -450,6 +454,27 @@ impl Saving {
             }
             Ok(())
         });
+    }
+
+    fn cancelled(&self) -> bool {
+        Registry::access(&self.state, |r| {
+            Ok(r.saving.get(&self.id).is_none_or(|save| save.cancelled))
+        })
+        .unwrap_or(true)
+    }
+
+    fn log(&self, task: &Task) {
+        let mut event =
+            yezi_net::z_log::WideEvent::new("download", "export_saved").with_started(self.started);
+        event.field("t", &self.trace);
+        event.field("result", format_args!("{:?}", task.status));
+        match task.reason {
+            Some(reason) => {
+                event.field("reason", reason);
+                event.warn();
+            }
+            None => event.info(),
+        }
     }
 }
 
@@ -470,7 +495,7 @@ async fn save<F: Future<Output = Option<SaveReceipt>>>(
     write: impl FnOnce(ExportFile) -> F,
     notify: &impl Fn(),
 ) -> Result<()> {
-    let task = Registry::access(&state, |r| {
+    let (task, number) = Registry::access(&state, |r| {
         let task = r
             .tasks
             .iter()
@@ -481,11 +506,22 @@ async fn save<F: Future<Output = Option<SaveReceipt>>>(
             task.status = Status::Saving;
             task.reason = None;
         });
-        Ok(task)
+        r.saves += 1;
+        let number = r.saves;
+        r.saving.insert(
+            id.clone(),
+            Save {
+                number,
+                cancelled: false,
+            },
+        );
+        Ok((task, number))
     })?;
     let saving = Saving {
         state: state.clone(),
         id: id.clone(),
+        trace: yezi_net::z_log::new_trace_id(),
+        started: std::time::Instant::now(),
         open: true,
     };
     notify();
@@ -508,10 +544,16 @@ async fn save<F: Future<Output = Option<SaveReceipt>>>(
         saving.settle(|task| task.fail(reason));
         return Err(reason);
     }
+    // 复核要读完整个文件，期间的取消不再打开选择器。之后的取消由壳按编号处理。
+    if saving.cancelled() {
+        saving.settle(|task| task.status = Status::Ready);
+        return Ok(());
+    }
     let receipt = write(ExportFile {
         attempt_id: id,
         file_name: task.file_name.clone(),
         bytes: task.received,
+        save: number,
     })
     .await;
     saving.settle(|entry| {
@@ -598,6 +640,20 @@ impl CoreRuntime {
                     r.cancel(&state, &id);
                     Ok(r.snapshot())
                 })
+            })
+            .await
+            .map_err(|_| STORAGE)?
+    }
+
+    /// 取消正在进行的保存，文件仍可再次保存。返回的编号与 [`ExportFile::save`] 对应，由壳中止写入。
+    pub async fn stop_saving_export(&self, id: String) -> Result<(Option<u64>, ExportSnapshot)> {
+        if !valid_id(&id) {
+            return Err(STALE);
+        }
+        let state = self.state.clone();
+        self.tokio
+            .spawn_blocking(move || {
+                Registry::access(&state, |r| Ok((r.stop_saving(&id), r.snapshot())))
             })
             .await
             .map_err(|_| STORAGE)?

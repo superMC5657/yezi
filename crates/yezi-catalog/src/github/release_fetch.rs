@@ -12,23 +12,23 @@ pub(crate) async fn confirmed_empty(
     base: Option<&str>,
     headers: &reqwest::header::HeaderMap,
     stop: Option<&super::http::BatchStop>,
-) -> bool {
+) -> Result<bool, yezi_model::FetchErrorKind> {
     let url = format!("{}?per_page=100", latest.trim_end_matches("/latest"));
     let attempt = yezi_net::signals::AuthAttempt::for_headers(None, headers);
-    let (result, _, more) =
+    let (result, diag, more) =
         super::http::get_with_etag_diag_inner(client, &url, base, headers, None, stop).await;
     if matches!(result, EtagGetOutcome::Unauthorized) {
         attempt.check_401(401, "op=confirm-empty-releases");
     }
     let EtagGetOutcome::Fresh { text, .. } = result else {
-        return false;
+        return Err(super::http::failure_kind(&diag));
     };
-    !more
+    Ok(!more
         && serde_json::from_str::<Vec<serde_json::Value>>(&text).is_ok_and(|releases| {
             releases
                 .iter()
                 .all(|r| r["draft"] == true || r["prerelease"] == true)
-        })
+        }))
 }
 
 fn parse_release_payload(text: &str) -> Result<GitHubReleaseResponse, serde_json::Error> {

@@ -2,9 +2,12 @@ use futures_util::future::BoxFuture;
 
 use super::coord::ForgeType;
 use super::http::{api_headers, AuthScheme, GITHUB_ACCEPT_VALUE};
-use super::provider::{parse_assets, ForgeProvider, ForgeReleaseInfo, ForgeRepoInfo};
+use super::provider::{
+    parse_assets, refused, request_failure, ForgeProvider, ForgeReleaseInfo, ForgeRepoInfo,
+};
 use crate::executor::{HttpExecutor, HttpRequestSpec, HttpResponse};
 use serde::Deserialize;
+use yezi_model::FetchFailure;
 
 pub struct GitHubProvider;
 
@@ -15,7 +18,7 @@ async fn get_github(
     op: &str,
     owner: &str,
     repo: &str,
-) -> Result<HttpResponse, String> {
+) -> Result<HttpResponse, FetchFailure> {
     let ctx = format!("op={op} repo={owner}/{repo}");
     HttpExecutor::get(
         HttpRequestSpec {
@@ -28,7 +31,7 @@ async fn get_github(
     )
     .await
     .result
-    .map_err(|e| e.to_string())
+    .map_err(request_failure)
 }
 
 impl ForgeProvider for GitHubProvider {
@@ -58,7 +61,7 @@ impl ForgeProvider for GitHubProvider {
         owner: &'a str,
         repo: &'a str,
         token: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<ForgeRepoInfo, String>> {
+    ) -> BoxFuture<'a, Result<ForgeRepoInfo, FetchFailure>> {
         Box::pin(async move {
             let headers = api_headers(GITHUB_ACCEPT_VALUE, token, AuthScheme::Bearer);
 
@@ -67,7 +70,10 @@ impl ForgeProvider for GitHubProvider {
             let url = yezi_model::github_meta::github_repo_endpoint(owner, repo);
             let resp = get_github(&url, &headers, "forge-repo", owner, repo).await?;
             if !resp.status().is_success() {
-                return Err(format!("GitHub API 响应失败: {}", resp.status()));
+                return Err(refused(
+                    &resp,
+                    format!("GitHub API 响应失败: {}", resp.status()),
+                ));
             }
 
             #[derive(Deserialize)]
@@ -113,14 +119,17 @@ impl ForgeProvider for GitHubProvider {
         owner: &'a str,
         repo: &'a str,
         token: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<ForgeReleaseInfo, String>> {
+    ) -> BoxFuture<'a, Result<ForgeReleaseInfo, FetchFailure>> {
         Box::pin(async move {
             let headers = api_headers(GITHUB_ACCEPT_VALUE, token, AuthScheme::Bearer);
 
             let url = yezi_model::github_meta::github_latest_release_endpoint(owner, repo);
             let resp = get_github(&url, &headers, "forge-release", owner, repo).await?;
             if !resp.status().is_success() {
-                return Err(format!("获取 GitHub Release 失败: HTTP {}", resp.status()));
+                return Err(refused(
+                    &resp,
+                    format!("获取 GitHub Release 失败: HTTP {}", resp.status()),
+                ));
             }
 
             #[derive(Deserialize)]
