@@ -1,6 +1,6 @@
 # Android 客户端 · 总规格
 
-**01–11（含 09A）已实施 · 22 个主步骤 + 09A · 77 张工单**　[功能对照表](coverage.md) · [规格索引](../README.md) · [领域契约](../../CONTEXT.md)
+**01–12（含 09A）已实施 · 22 个主步骤 + 09A · 77 张工单**　[功能对照表](coverage.md) · [规格索引](../README.md) · [领域契约](../../CONTEXT.md)
 
 Android 使用 Tauri 2、React 和内置 Kotlin 桥接。目标是覆盖两个桌面端用户能使用的全部非插件、非桌面专属功能。相同输入沿用共享核心的业务结果。界面按手机交互设计，受系统限制的动作保留用户目标、确认步骤和失败反馈。桌面稳定版 Tauri 和预览版 GPUI 保持各自的启动、安装、插件和发布行为。
 
@@ -14,7 +14,9 @@ Android 使用 Tauri 2、React 和内置 Kotlin 桥接。目标是覆盖两个�
 
 [11 全平台发现、在线搜索与趋势](../android-11-discovery/evidence/review/README.md) 已完成两轮评审和复验，最终产品 `a9b7d5af`。整榜限流由固定响应验证，真实账号登录未执行。未收录项目的「移入收录」由 15 接入，分享由 19 接入。
 
-下一步是 [12 完整详情、README 与构建资产](../android-12-detail/spec.md)。按 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md)，11–22 沿用 [09A 能力矩阵](../android-09a-platform/spec.md#能力矩阵)的三组场景，按动作验证可用和不可用路径。模拟场景仅验证契约。iOS 实机交付单独规划。
+[12 完整详情、README 与构建资产](../android-12-detail/evidence/README.md) 已完成开发验证，产品 `6fa815a7`，待评审。三张工单的验收均通过，iOS 为宿主模拟。发布仓已转移的项目只能在发布页下载。作者页由 13 接入，后台队列由 18 接入，分享由 19 接入。
+
+下一步是 [13 收藏、关注、Star 与作者](../android-13-library/spec.md)。按 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md)，11–22 沿用 [09A 能力矩阵](../android-09a-platform/spec.md#能力矩阵)的三组场景，按动作验证可用和不可用路径。模拟场景仅验证契约。iOS 实机交付单独规划。
 
 ## 从哪里开始
 

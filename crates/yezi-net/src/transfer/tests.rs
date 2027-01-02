@@ -22,6 +22,26 @@ async fn fetch(
 }
 
 #[tokio::test]
+async fn files_of_unknown_size_are_received_only_for_export() {
+    let server = serve(|_| Reply::ok("body")).await;
+    let dir = private_tempdir();
+    let mut asset = sample(None);
+    asset.size_bytes = 0;
+    let path = dir.path().join("unknown.part");
+    let ok = fetch(&asset, &server.base, &path).await.unwrap();
+    assert_eq!(ok, (4, yezi_model::sha256_digest_hex(b"body")));
+    let refused = download_private(
+        &asset,
+        &Mutex::new(MirrorManager::new()),
+        &dir.path().join("apk.part"),
+        watch::channel(false).1,
+        |_, _, _| {},
+    )
+    .await;
+    assert!(matches!(refused, Err(PrivateError::Network)));
+}
+
+#[tokio::test]
 async fn redirects_are_followed_and_wrong_or_invalid_digests_cannot_publish() {
     let server = serve(|request| {
         if request.starts_with("GET /app.apk ") {

@@ -54,7 +54,7 @@ impl AppStore {
 
         let raw_mask = global.ui_pref(UI_PREF_RECENT_VIEWS_MASK);
         self.catalog.recent_views_mask =
-            crate::stores::catalog_store::RecentViewsMask::from_json(raw_mask.as_deref());
+            crate::stores::RecentViewsMask::from_json(raw_mask.as_deref());
     }
 
     pub(super) fn persist_platform_filter(&mut self, cx: &mut Context<Self>) {
@@ -86,7 +86,7 @@ impl AppStore {
                 let value = global.ui_pref(UI_PREF_RECENT_VIEWS_MASK);
                 let _ = this.update(cx, |store, cx| {
                     store.catalog.recent_views_mask =
-                        crate::stores::catalog_store::RecentViewsMask::from_json(value.as_deref());
+                        crate::stores::RecentViewsMask::from_json(value.as_deref());
                     cx.notify();
                 });
             }

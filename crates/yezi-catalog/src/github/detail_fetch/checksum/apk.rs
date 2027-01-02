@@ -89,11 +89,46 @@ pub(in crate::github::detail_fetch) async fn fetch_apk_checksums(
     repo: &str,
     host: TargetHost,
 ) -> (HashMap<String, String>, BTreeMap<String, ApkChecksum>) {
+    fetch_checksums(release, repo, host, |name| {
+        name.to_ascii_lowercase().ends_with(".apk")
+    })
+    .await
+}
+
+/// 单个附件的官方摘要依据，规则与 APK 相同。校验清单按附件自身的系统筛选。
+pub async fn file_checksum(
+    release: &GitHubReleaseResponse,
+    repo: &str,
+    name: &str,
+) -> (Option<String>, ApkChecksum) {
+    let os = yezi_assets::classify_single(name).os;
+    let host = TargetHost::new(
+        if os == yezi_assets::DetectedOs::NonDesktop {
+            yezi_assets::DetectedOs::Unknown
+        } else {
+            os
+        },
+        yezi_assets::DetectedArch::Universal,
+    );
+    let (mut hashes, verdicts) = fetch_checksums(release, repo, host, |file| file == name).await;
+    let verdict = verdicts
+        .get(name)
+        .copied()
+        .unwrap_or(ApkChecksum::Unavailable);
+    (hashes.remove(name), verdict)
+}
+
+async fn fetch_checksums(
+    release: &GitHubReleaseResponse,
+    repo: &str,
+    host: TargetHost,
+    wanted: impl Fn(&str) -> bool,
+) -> (HashMap<String, String>, BTreeMap<String, ApkChecksum>) {
     let mut evidence = BTreeMap::<&str, Evidence>::new();
     let mut candidates = Vec::new();
     for asset in &release.assets {
         let lower = asset.name.to_ascii_lowercase();
-        if lower.ends_with(".apk") {
+        if wanted(&asset.name) {
             let facts = evidence.entry(&asset.name).or_default();
             if let Some(sha) = super::super::published_sha256(asset) {
                 facts.observe(sha.to_ascii_lowercase());
@@ -256,6 +291,41 @@ mod tests {
         for name in ["unreadable.apk", "broken.apk"] {
             assert_eq!(evidence[name], Unavailable);
         }
+    }
+
+    #[tokio::test]
+    async fn a_file_reads_only_the_manifests_that_can_describe_it() {
+        let good = "a".repeat(64);
+        let line = format!("{good}  Tool-Setup.exe\n");
+        let size = line.len();
+        let server = serve(move |request| {
+            if request.starts_with("GET /SHA256SUMS ") {
+                Reply::ok(line.clone())
+            } else {
+                Reply::status("404 Not Found")
+            }
+        })
+        .await;
+        let release = serde_json::from_value(json!({"tag_name":"v1", "assets":[
+            {"name":"Tool-Setup.exe","size":5000000,
+             "browser_download_url":"https://github.com/o/r/releases/download/v1/Tool-Setup.exe"},
+            {"name":"Tool.apk","size":5000000,
+             "browser_download_url":"https://github.com/o/r/releases/download/v1/Tool.apk"},
+            {"name":"Tool.apk.sha256","size":64,
+             "browser_download_url":format!("{}/Tool.apk.sha256", server.base)},
+            {"name":"SHA256SUMS","size":size,
+             "browser_download_url":format!("{}/SHA256SUMS", server.base)},
+        ]}))
+        .unwrap();
+        assert_eq!(
+            file_checksum(&release, "o/r", "Tool-Setup.exe").await,
+            (Some(good), Available)
+        );
+        assert_eq!(server.hits(), 1);
+        assert_eq!(
+            file_checksum(&release, "o/r", "missing.zip").await,
+            (None, Unavailable)
+        );
     }
 
     #[tokio::test]

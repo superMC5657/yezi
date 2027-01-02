@@ -21,8 +21,49 @@ export interface ApkOptions {
   incomplete: boolean;
 }
 
+/** Facts about the repository itself. They do not depend on a release. */
+export interface ProjectFacts {
+  name: string;
+  owner: string;
+  repo: string;
+  forge: string;
+  forge_host: string;
+  homepage: string | null;
+  license: string;
+  stars: number;
+  forks: number;
+  category: string;
+  verified: boolean;
+  cataloged: boolean;
+  source: string | null;
+  alternatives: string[];
+  platforms: string[];
+}
+
+export interface ReleaseFile {
+  /** Missing when the cached record cannot prove where the file comes from. */
+  key: string | null;
+  name: string;
+  size: number | null;
+  platform: string | null;
+  arch: string | null;
+  kind: string;
+  digest: 'published' | 'manifest' | 'absent' | 'conflict';
+}
+
+export interface ReleaseFiles {
+  page: string | null;
+  revision: string | null;
+  files: ReleaseFile[];
+  incomplete: boolean;
+  /** Where the host has transferred the release repository. Refreshing can't unlock its files. */
+  moved_to?: string | null;
+}
+
 export interface Detail {
   app_id: string;
+  project?: ProjectFacts | null;
+  files?: ReleaseFiles | null;
   release_repo: string;
   catalog_version?: string | null;
   catalog_released_at?: string | null;
@@ -57,3 +98,5 @@ export const catalog = {
 export function withoutDetails({ id, forge }: CatalogRow): CatalogRow {
   return { id, name: id.split('/').pop()!, description: '', source: 'unknown', cataloged: false, needs_card: true, forge };
 }
+
+export const bare = (row: CatalogRow) => row.cataloged === false ? withoutDetails(row) : row;

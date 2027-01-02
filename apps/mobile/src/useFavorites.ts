@@ -1,8 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { catalog, withoutDetails } from './catalog';
+import { bare, catalog } from './catalog';
 import type { CatalogRow, StartupSnapshot } from './commands';
-
-const bare = (row: CatalogRow) => row.cataloged === false ? withoutDetails(row) : row;
 
 export function useFavorites(snapshot: StartupSnapshot | undefined, account: number) {
   const [apps, setApps] = useState<CatalogRow[]>();

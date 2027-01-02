@@ -34,6 +34,9 @@ export type Capabilities = Readonly<{
   documents: boolean;
   copy_verification: boolean;
   open_verification: boolean;
+  export_files: boolean;
+  open_links: boolean;
+  clipboard: boolean;
 }>;
 
 export interface StartupSnapshot {
@@ -66,6 +69,18 @@ export const CMD = {
   toggle: 'toggle_favorite',
   detail: 'browse_detail',
   icon: 'catalog_icon',
+  confirmedIcons: 'confirmed_icons',
+  iconSource: 'icon_source',
+  similar: 'similar_apps',
+  recentViews: 'recent_views',
+  readme: 'readme_page',
+  prepareReadme: 'prepare_readme',
+  readmeImage: 'readme_image',
+  handOff: 'hand_off',
+  exports: 'file_exports',
+  startExport: 'start_file_export',
+  cancelExport: 'cancel_file_export',
+  saveExport: 'save_file_export',
   downloads: 'apk_downloads',
   startDownload: 'start_apk_download',
   cancelDownload: 'cancel_apk_download',

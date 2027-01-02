@@ -17,6 +17,9 @@ MACHINES = {"arm64-v8a": 183, "x86_64": 62}
 COMMANDS = {"get_startup_snapshot", "refresh_catalog", "device_info", "browse_home", "browse_apps",
             "browse_categories", "search_history", "search_online", "trend_board", "trend_cards", "app_platforms",
             "favorite_apps", "toggle_favorite", "browse_detail", "catalog_icon",
+            "similar_apps", "recent_views", "confirmed_icons", "icon_source",
+            "readme_page", "prepare_readme", "readme_image", "hand_off",
+            "file_exports", "start_file_export", "cancel_file_export", "save_file_export",
             "apk_downloads", "start_apk_download", "cancel_apk_download",
             "apk_installs", "install_apk", "install_permission", "install_settings",
             "preview_apk_install", "preview_apk_link", "manage_apk", "check_apk_updates",
@@ -148,12 +151,17 @@ def check_manifest(path, browse, test_release):
     blocks = re.split(r"(?m)^\s*E: ", tree)
     app = next(b for b in blocks if b.startswith("application "))
     check_backups(path, app)
+    clipboard = [b for b in blocks if b.startswith("provider ")
+                 and f'"{package}.clipboard"' in b and '"androidx.core.content.FileProvider"' in b]
+    require(len(clipboard) == 1 and re.search(r":exported\(\w+\)=false", clipboard[0]),
+            "Copied images need one private provider")
     if test_release:
         require(re.search(r":usesCleartextTraffic\(\w+\)=false", app)
                 and ":networkSecurityConfig(" not in app, "Unexpected network policy")
         providers = [b for b in blocks if b.startswith("provider ")]
-        require(len(providers) == 1 and '"androidx.startup.InitializationProvider"' in providers[0]
-                and re.search(r":exported\(\w+\)=false", providers[0]), "Unexpected provider")
+        startup = [b for b in providers if '"androidx.startup.InitializationProvider"' in b]
+        require(len(providers) == 2 and len(startup) == 1
+                and re.search(r":exported\(\w+\)=false", startup[0]), "Unexpected provider")
         exported = [b for b in blocks if re.search(r":exported\(\w+\)=true", b)]
         require(len(exported) == 2
                 and any('"com.yezi.mobile.MainActivity"' in b for b in exported)

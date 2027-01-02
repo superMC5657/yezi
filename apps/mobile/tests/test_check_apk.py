@@ -27,6 +27,10 @@ BROWSE = """E: application (line=1)
   E: provider (line=3)
     A: android:name(0x3)="androidx.startup.InitializationProvider"
     A: android:exported(0x4)=false
+  E: provider (line=6)
+    A: android:name(0x3)="androidx.core.content.FileProvider"
+    A: android:exported(0x8)=false
+    A: android:authorities(0x9)="com.yezi.mobile.test.clipboard"
   E: receiver (line=4)
     A: android:name(0x3)="androidx.profileinstaller.ProfileInstallReceiver"
     A: android:exported(0x4)=true
@@ -108,6 +112,7 @@ class CandidateTests(unittest.TestCase):
         for invalid in (BROWSE.replace("(0x1)=false", "(0x1)=true"), BROWSE.replace("(0x2)=false", "(0x2)=true"),
                         BROWSE.replace("dataExtractionRules", "missing"), BROWSE.replace("(0x6)=false", "(0x6)=true"),
                         BROWSE.replace("DUMP", "INTERNET"), BROWSE + "E: provider (line=5)\n",
+                        BROWSE.replace("(0x8)=false", "(0x8)=true"), BROWSE.replace("test.clipboard", "test.files"),
                         BROWSE + "E: intent (line=5)\n"):
             with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                 check(BADGING, invalid)

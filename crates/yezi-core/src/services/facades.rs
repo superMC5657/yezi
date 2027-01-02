@@ -247,6 +247,16 @@ impl DetailFacade {
         super::catalog_detail::browse_android_detail(&self.state, app_id, mode, device).await
     }
 
+    /// 正文和语言变体。超出 `budget` 时返回本机正文并注明超时。
+    pub async fn readme(
+        &self,
+        app_id: &str,
+        mode: super::BrowseMode,
+        budget: std::time::Duration,
+    ) -> AppResult<super::ReadmePage> {
+        super::catalog_detail::read_readme(&self.state, app_id, mode, budget).await
+    }
+
     pub async fn get_app_details(&self, id: &str, force_refresh: bool) -> AppResult<AppDetail> {
         super::catalog_detail::get_app_details(&self.state, id.to_string(), force_refresh).await
     }
@@ -267,6 +277,25 @@ impl DetailFacade {
                 query.limit,
             ))
             .await
+    }
+
+    /// 按本机已有的项目资料查找相似项目，调用方不必回传资料。
+    pub async fn similar_to(&self, app_id: &str) -> AppResult<SimilarAppsResponse> {
+        let app_id = super::require_app_id(app_id)?;
+        let known = self
+            .get_cached_app_details_batch(vec![app_id.clone()])
+            .await?
+            .pop()
+            .flatten();
+        let mut query = SimilarAppsQuery::new(app_id);
+        if let Some(AppSummary { core, .. }) = known {
+            query.name = Some(core.name);
+            query.owner = Some(core.owner);
+            query.category = Some(core.category);
+            query.description = Some(core.description);
+            query.description_en = core.description_en;
+        }
+        self.get_similar_apps(query).await
     }
 
     pub async fn resolve_collection_apps(
@@ -942,6 +971,23 @@ impl SocialFacade {
     pub async fn get_recently_viewed_apps(&self) -> AppResult<Vec<RecentlyViewedApp>> {
         self.state
             .scope(super::history::get_recently_viewed_apps(&self.state))
+            .await
+    }
+
+    /// 首页展示的最近浏览，已按清空遮罩过滤并截到展示条数。
+    pub async fn recent_views(&self) -> AppResult<Vec<RecentlyViewedApp>> {
+        self.state
+            .scope(super::history::visible_recent_views(&self.state))
+            .await
+    }
+
+    pub fn open_recent_view(&self, app_id: &str) -> AppResult<()> {
+        super::history::open_recent_view(&self.state, app_id)
+    }
+
+    pub async fn clear_recent_views(&self) -> AppResult<()> {
+        self.state
+            .scope(super::history::clear_recent_views(&self.state))
             .await
     }
 

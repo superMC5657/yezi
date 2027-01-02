@@ -283,7 +283,7 @@ pub(crate) async fn get_with_etag_diag_inner(
 }
 
 /// 响应头表明请求因配额被拒。
-fn quota_refused(status: u16, headers: &HeaderMap) -> bool {
+pub(crate) fn quota_refused(status: u16, headers: &HeaderMap) -> bool {
     let exhausted = headers
         .get("x-ratelimit-remaining")
         .is_some_and(|v| v == "0");

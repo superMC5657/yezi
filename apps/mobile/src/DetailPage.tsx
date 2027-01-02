@@ -1,16 +1,28 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import { Bookmark, LoaderCircle, RefreshCw } from 'lucide-react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { BadgeCheck, Bookmark, LoaderCircle, RefreshCw } from 'lucide-react';
 import { PageHeader } from '../../tauri/src/components/PageHeader';
-import { catalog, usableApk, type Detail } from './catalog';
+import { buildAppRepoUrl, formatHomepageDisplay, resolveExternalHomepageUrl } from '../../tauri/src/utils/appHelper';
+import { formatStars } from '../../tauri/src/utils/formatStars';
+import { catalog, usableApk, type Detail, type ProjectFacts } from './catalog';
 import type { CatalogRow } from './commands';
-import { AppIcon, forgeName, Loading, Notice } from './components';
+import { AppIcon, forgeName, IconRevision, Loading, Notice, type OpenApp } from './components';
 import { AccountEntry } from './Account';
 import { ApkPicker } from './ApkPicker';
 import { DetailDownload, TaskReadErrors } from './Downloads';
+import { ExternalLink } from './ExternalLink';
+import { chooseIcon } from './icons';
+import { ImagePreview, type Gallery } from './ImagePreview';
 import { LinkButton, type ManagementTarget } from './InstalledApps';
+import { Markdown } from './Markdown';
+import { Platform, project, type IconChoice } from './project';
+import { Readme, useRendered, type Repository } from './Readme';
+import { ReleaseFiles } from './ReleaseFiles';
+import { Similar } from './Similar';
 import type { Downloads } from './useDownloads';
+import type { Exports } from './useExports';
 import type { useFavorites } from './useFavorites';
-import { t, description, platformLabel } from './i18n';
+import { useReadme } from './useReadme';
+import { t, shared, description, platformLabel } from './i18n';
 
 function sameTargets(a: Detail | undefined, b: Detail) {
   if (!a || a.release_repo !== b.release_repo || a.version !== b.version || a.status !== b.status) return false;
@@ -24,6 +36,7 @@ function useDetail(id: string, automatic: boolean, offline: boolean, refreshOnOp
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
+  const [refreshes, setRefreshes] = useState(Number(refreshOnOpen));
   // A new snapshot may arrive while the user is waiting for a refresh receipt.
   const manual = useRef<{ request?: Promise<Detail>; origin?: Detail } | null>(refreshOnOpen ? {} : null);
   useLayoutEffect(() => {
@@ -93,15 +106,106 @@ function useDetail(id: string, automatic: boolean, offline: boolean, refreshOnOp
   }, [id, automatic, offline, revision, attempt]);
 
   const retry = () => setAttempt(value => value + 1);
-  return { detail, failed, loading, choice, select, retry, refresh: () => { manual.current = {}; retry(); } };
+  return {
+    detail, failed, loading, choice, select, retry, refreshes,
+    refresh: () => { manual.current = {}; setRefreshes(value => value + 1); retry(); },
+  };
 }
 
-export function DetailPage({ app, favorites, downloads, automatic, offline, revision, refreshOnOpen, manage }: {
-  app: CatalogRow; favorites: ReturnType<typeof useFavorites>; downloads?: Downloads; automatic: boolean;
-  refreshOnOpen: boolean; manage: (target: ManagementTarget) => void;
-  offline: boolean; revision?: string;
+/** Puts the page back where it was left, as content arrives, until the user takes over. */
+function useRestoredScroll(top?: number) {
+  const page = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const view = page.current?.closest('main');
+    if (!view || !page.current || !top || !window.ResizeObserver) return;
+    const restore = () => { view.scrollTop = top; };
+    const observer = new ResizeObserver(restore);
+    observer.observe(page.current);
+    restore();
+    const stop = new AbortController();
+    for (const gesture of ['pointerdown', 'wheel', 'keydown'])
+      window.addEventListener(gesture, () => { observer.disconnect(); stop.abort(); }, { signal: stop.signal, capture: true });
+    return () => { observer.disconnect(); stop.abort(); };
+  }, [top]);
+  return page;
+}
+
+/** Projects outside the catalog may have several usable icons. The choice is kept on this device. */
+function IconSource({ app, online }: { app: CatalogRow; online: boolean }) {
+  const key = useContext(IconRevision) + ':' + app.id;
+  const [choice, setChoice] = useState<IconChoice>();
+  const [state, setState] = useState<'busy' | 'failed' | 'only'>();
+  const latest = useRef(0);
+  useEffect(() => {
+    if (!online) return;
+    const token = ++latest.current;
+    project.iconSource(app.id, false).then(found => {
+      if (token === latest.current && found.app_id === app.id) setChoice(found);
+    }, () => {});
+    return () => { latest.current++; };
+  }, [app.id, online]);
+  async function next() {
+    const token = ++latest.current;
+    setState('busy');
+    try {
+      const found = await project.iconSource(app.id, true);
+      if (token !== latest.current || found.app_id !== app.id) return;
+      setChoice(found);
+      chooseIcon(key, found.image);
+      setState(found.level === choice?.level ? 'only' : undefined);
+    } catch {
+      if (token === latest.current) setState('failed');
+    }
+  }
+  if (!choice?.can_cycle || choice.level < 1 || choice.level > 5) return null;
+  const level = choice.level as 1 | 2 | 3 | 4 | 5;
+  return <div><dt>{t('图标来源', 'Icon source')}</dt><dd>
+    <span>{shared('detail', `icon_level_${level}`)}</span>
+    <button className="btn-fluent btn-fill" disabled={!online || state === 'busy'} aria-busy={state === 'busy'} onClick={next}>
+      {t('换一个', 'Change')}</button>
+    {state === 'only' && <span role="status">{t('没有其他可用图标', 'No other icon is available')}</span>}
+    {state === 'failed' && <span role="alert">{t('未能更换，保留原图标', 'Couldn\'t change it. The icon is unchanged.')}</span>}
+  </dd></div>;
+}
+
+function Badge({ facts, app }: { facts?: ProjectFacts | null; app: CatalogRow }) {
+  // A verified project keeps that mark even when it is also in the local library.
+  if (facts?.verified) return <span className="status-tag"><BadgeCheck aria-hidden="true" />{shared('app', 'verified_badge')}</span>;
+  if ((facts?.source ?? app.source) === 'local') return <span className="status-tag">{shared('app', 'local_badge')}</span>;
+  return null;
+}
+
+function ReleaseNotes({ text, repository, ...rest }: {
+  text: string; repository: Repository; appId: string; online: boolean; openImage: (gallery: Gallery) => void;
 }) {
-  const { detail, failed, loading, choice, select, refresh, retry } = useDetail(app.id, automatic, offline, refreshOnOpen, revision);
+  const { html, pending } = useRendered(text, repository);
+  return <div className="changelog">{!pending && <Markdown html={html} {...rest} />}</div>;
+}
+
+export function DetailPage({
+  app, favorites, downloads, exports, automatic, offline, revision, refreshOnOpen, manage, open, scroll, readmeLanguage, setReadmeLanguage,
+  previewing, preview,
+}: {
+  app: CatalogRow; favorites: ReturnType<typeof useFavorites>; downloads?: Downloads; exports: Exports; automatic: boolean;
+  refreshOnOpen: boolean; manage: (target: ManagementTarget) => void; open: OpenApp;
+  offline: boolean; revision?: string; scroll?: number;
+  readmeLanguage?: string; setReadmeLanguage: (language: string) => void;
+  /** The image preview has its own history entry, so Back closes it first. */
+  previewing: boolean; preview: () => void;
+}) {
+  const platform = useContext(Platform);
+  const { detail, failed, loading, choice, select, refresh, refreshes, retry } = useDetail(app.id, automatic, offline, refreshOnOpen, revision);
+  const online = automatic && !offline;
+  const facts = detail?.project;
+  const forge = facts?.forge ?? app.forge ?? 'github';
+  const github = forge === 'github';
+  const readme = useReadme({ id: app.id, online, refreshes, revision, stamp: github ? null : detail?.cached_at ?? null });
+  const page = useRestoredScroll(scroll);
+  const [gallery, setGallery] = useState<Gallery>();
+  // A rebuilt page has no pictures yet. Drop the entry instead of showing an empty preview.
+  const empty = previewing && !gallery;
+  useEffect(() => { if (empty) history.back(); }, [empty]);
+  const openImage = (next: Gallery) => { setGallery(next); preview(); };
   const saved = favorites.apps?.some(row => row.id === app.id);
   const busy = favorites.pending.has(app.id);
   const cached = detail?.cached_at != null;
@@ -109,9 +213,24 @@ export function DetailPage({ app, favorites, downloads, automatic, offline, revi
   const summaryOnly = !detail || detail.status === 'uncached' || (detail.status === 'unavailable' && !cached);
   const version = summaryOnly ? detail?.catalog_version : detail.version;
   const released = summaryOnly ? detail?.catalog_released_at : detail.released_at;
-  return <>
-    <PageHeader title={app.name} icon={<AppIcon app={app} size="lg" online={automatic && !offline} />} />
+  const host = facts?.forge_host || 'github.com';
+  const [idOwner, idRepo] = app.id.split('/').slice(-2);
+  const owner = facts?.owner || idOwner;
+  const repository = { owner, repo: facts?.repo || idRepo, host };
+  const site = facts && resolveExternalHomepageUrl(facts.homepage, buildAppRepoUrl({ ...repository, forge_host: host }));
+  const platforms = facts?.platforms.length ? facts.platforms : app.platforms;
+  const release = detail?.release_repo?.split('/').slice(-2);
+  const releaseUrl = release?.length === 2 ? buildAppRepoUrl({ forge_host: host, owner: release[0], repo: release[1] }) : undefined;
+  return <div className="detail-page" ref={page}>
+    <PageHeader title={facts?.name || app.name} icon={<AppIcon app={app} size="lg" online={online} />} />
+    <Badge facts={facts} app={app} />
     <p className="intro">{description(app, detail)}</p>
+    {(version || released || detail) && <dl className="release-facts">
+      {version && <div><dt>{summaryOnly ? t('目录版本', 'Catalog version') : t('版本', 'Version')}</dt><dd>{version}</dd></div>}
+      {released && <div><dt>{t('发布时间', 'Release date')}</dt><dd>{released}</dd></div>}
+      <div><dt>{t('有效发布仓', 'Release repository')}</dt><dd>{detail?.release_repo
+        ? <ExternalLink url={releaseUrl}>{detail.release_repo}</ExternalLink> : t('待确认', 'Unconfirmed')}</dd></div>
+    </dl>}
     <div className="detail-actions">
       <button className={'btn-fluent ' + (saved ? 'btn-fill' : 'btn-primary')}
         aria-pressed={saved} aria-busy={busy} disabled={busy || saved === undefined}
@@ -138,16 +257,6 @@ export function DetailPage({ app, favorites, downloads, automatic, offline, revi
     {!loading && detail?.status === 'uncached' && !failed &&
       <p className="caption">{t('详情尚未缓存，联网后可刷新。', 'No cached details yet. Connect to the internet to refresh.')}</p>}
 
-    <h3>{t('项目信息', 'Project info')}</h3>
-    <dl>
-      <div><dt>{t('源码仓', 'Source repository')}</dt><dd>{app.id}</dd></div>
-      {app.cataloged === false && <div><dt>{t('收录状态', 'Catalog')}</dt>
-        <dd>{t('未收录', 'Not in catalog')} · {forgeName(app)}</dd></div>}
-      <div><dt>{t('有效发布仓', 'Release repository')}</dt><dd>{detail?.release_repo || t('待确认', 'Unconfirmed')}</dd></div>
-      {!!app.platforms?.length && <div><dt>{t('支持平台', 'Platforms')}</dt><dd>{app.platforms.map(platformLabel).join(', ')}</dd></div>}
-      {version && <div><dt>{summaryOnly ? t('目录版本', 'Catalog version') : t('版本', 'Version')}</dt><dd>{version}</dd></div>}
-      {released && <div><dt>{t('发布时间', 'Release date')}</dt><dd>{released}</dd></div>}
-    </dl>
     {detail?.status === 'empty' && <p className="release-note">{t('尚未发布正式版', 'No stable release yet')}</p>}
     {downloads && detail?.has_apk === false && !detail.apk && detail.status !== 'empty' &&
       <p className="release-note">{t('此版本未找到 APK', 'No APK found for this release')}</p>}
@@ -157,7 +266,30 @@ export function DetailPage({ app, favorites, downloads, automatic, offline, revi
     </>}
     {(detail?.status === 'available' || detail?.changelog) && <>
       <h3>{t('发布说明', 'Release notes')}</h3>
-      <p className="changelog">{detail.changelog || t('此版本暂无发布说明', 'No notes for this release')}</p>
+      {detail.changelog ? <ReleaseNotes text={detail.changelog} repository={repository} appId={app.id} online={online} openImage={openImage} />
+        : <p className="changelog">{t('此版本暂无发布说明', 'No notes for this release')}</p>}
     </>}
-  </>;
+    {detail && <ReleaseFiles id={app.id} detail={detail} exports={exports} usable={!loading && !failed && !detail.is_stale} />}
+
+    <h3>{t('项目信息', 'Project info')}</h3>
+    <dl>
+      <div><dt>{t('开发者', 'Developer')}</dt><dd><ExternalLink url={github ? `https://github.com/${owner}` : undefined}>{owner}</ExternalLink></dd></div>
+      <div><dt>{t('源码仓', 'Source repository')}</dt><dd><ExternalLink url={buildAppRepoUrl({ ...repository, forge_host: host })}>{app.id}</ExternalLink></dd></div>
+      <div><dt>{t('托管源', 'Host')}</dt><dd>{forgeName({ forge })}{host !== 'github.com' && ' · ' + host}</dd></div>
+      {(facts ? !facts.cataloged && facts.source !== 'local' : app.cataloged === false) && <div><dt>{t('收录状态', 'Catalog')}</dt>
+        <dd>{t('未收录', 'Not in catalog')}</dd></div>}
+      {site && <div><dt>{t('官方主页', 'Homepage')}</dt><dd><ExternalLink url={site}>{formatHomepageDisplay(site)}</ExternalLink></dd></div>}
+      {facts?.license && <div><dt>{t('协议', 'License')}</dt><dd>{facts.license}</dd></div>}
+      {facts && (facts.stars > 0 || facts.forks > 0) && <>
+        <div><dt>{t('星标', 'Stars')}</dt><dd>{formatStars(facts.stars)}</dd></div>
+        <div><dt>{t('复刻', 'Forks')}</dt><dd>{formatStars(facts.forks)}</dd></div>
+      </>}
+      {!!platforms?.length && <div><dt>{t('支持平台', 'Platforms')}</dt><dd>{platforms.map(platformLabel).join(', ')}</dd></div>}
+      {!!facts?.alternatives.length && <div><dt>{t('可替代', 'Alternative to')}</dt><dd>{facts.alternatives.join(', ')}</dd></div>}
+      {facts && !facts.cataloged && <IconSource app={app} online={online} />}
+    </dl>
+    <Similar id={app.id} revision={revision} open={open} online={online} />
+    <Readme readme={readme} online={online} settled={github || !loading} language={readmeLanguage} setLanguage={setReadmeLanguage} openImage={openImage} />
+    {previewing && gallery && <ImagePreview gallery={gallery} clipboard={!!platform?.clipboard} />}
+  </div>;
 }

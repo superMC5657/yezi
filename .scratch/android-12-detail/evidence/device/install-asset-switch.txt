@@ -1,0 +1,3 @@
+1.5 ['Gopeed-v2.1.0-android-x86_64.apk|x86_64 · 匹配设备架构 · 推荐|已选', 'Gopeed-v2.1.0-android.apk|未标明架构 · 待检查|选用'] [['BUTTON', None, 'Gopeed-v2.1.0-android-x86_64.apk\nx86_64 · 匹配设备架构 · 推荐\n已选', False], ['BUTTON', None, 'Gopeed-v2.1.0-android.apk\n未标明架构 · 待检查\n选用', False]]
+8.4 after ['Gopeed-v2.1.0-android-x86_64.apk|x86_64 · 匹配设备架构 · 推荐|选用', 'Gopeed-v2.1.0-android.apk|未标明架构 · 待检查|已选']
+8.5 ['gopeedlab/gopeed', '收藏', '刷新详情', '关联已装应用', '登录 GitHub', 'Gopeed-v2.1.0-android-x86_64.apk\nx86_64 · 匹配设备架构 · 推荐\n选用', 'Gopeed-v2.1.0-android.apk\n未标明架构 · 待检查\n已选', '下载并核验', '构建文件\n36', 'GopeedLab', 'gopeedlab/gopeed', 'gopeed.com', '查看 qBittorrent 详情', '查看 Motrix 详情']

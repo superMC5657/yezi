@@ -7,6 +7,7 @@ export function newAttempt() {
 
 export function useApkSnapshot<Snapshot extends { revision: number }>(
   ready: boolean, fetchSnapshot: () => Promise<Snapshot>, poll: (snapshot: Snapshot) => boolean,
+  event = 'yezi://downloads-changed',
 ) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [readFailed, setReadFailed] = useState(false);
@@ -50,20 +51,20 @@ export function useApkSnapshot<Snapshot extends { revision: number }>(
       }
     }
     reload.current = read;
-    window.addEventListener('yezi://downloads-changed', read);
+    window.addEventListener(event, read);
     window.addEventListener('yezi://catalog-changed', read);
     window.addEventListener('orientationchange', read);
     document.addEventListener('visibilitychange', read);
     void read();
     return () => {
       disposed = true;
-      window.removeEventListener('yezi://downloads-changed', read);
+      window.removeEventListener(event, read);
       window.removeEventListener('yezi://catalog-changed', read);
       window.removeEventListener('orientationchange', read);
       document.removeEventListener('visibilitychange', read);
       reload.current = undefined;
     };
-  }, [ready, accept, fetchSnapshot]);
+  }, [ready, accept, fetchSnapshot, event]);
 
   useEffect(() => {
     if (!running) return;

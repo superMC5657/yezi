@@ -120,7 +120,7 @@ it.each(['support', 'inventory'])('recovers %s on details without an APK or a ta
   capabilities = installAndroid;
   fireEvent.click(page.getByRole('button', { name: '重试' }));
   await page.findByText('关联已装应用');
-  expect(page.queryByText('重试')).toBeNull();
+  expect(page.queryByRole('button', { name: '重试' })).toBeNull();
 });
 
 it('does not clear a restored inventory failure with an earlier installation receipt', async () => {

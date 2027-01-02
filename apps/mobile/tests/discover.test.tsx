@@ -312,7 +312,8 @@ it('searches an uncataloged repository after resetting an empty platform choice 
   expect(calls(CMD.searchOnline)).toHaveLength(1);
   tap('查看 gadget 详情');
   await main().findByText('说明');
-  expect(main().getByText('未收录 · GitHub')).toBeTruthy();
+  expect(main().getByText('未收录')).toBeTruthy();
+  expect(main().getByText('GitHub')).toBeTruthy();
   expect(button('收藏')).toBeTruthy();
   await back();
   expect(names()).toEqual(['gadget', 'mystery']);

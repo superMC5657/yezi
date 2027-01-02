@@ -3,14 +3,18 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AppIcon, IconRevision } from '../src/components';
 import { catalog } from '../src/catalog';
+import { chooseIcon } from '../src/icons';
+import { project } from '../src/project';
 
 const app = { id: 'org/example', name: 'SomeApp', description: '', source: 'remote' };
 const data = 'data:image/png;base64,AA==';
 const icon = vi.fn<typeof catalog.icon>();
+const stored = vi.fn<typeof project.confirmedIcons>();
 
 beforeEach(() => {
   vi.useFakeTimers();
   vi.spyOn(catalog, 'icon').mockImplementation(icon.mockReset());
+  vi.spyOn(project, 'confirmedIcons').mockImplementation(stored.mockReset().mockImplementation(async ids => ids.map(() => null)));
   vi.stubGlobal('IntersectionObserver', class {
     constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
     observe() { this.callback([{ isIntersecting: true }]); }
@@ -49,14 +53,16 @@ it.each(['error', 'missing', 'remote', 'decode'])('backs off online %s across mo
 });
 
 it('keeps local lookups independent of online failures and retries after an offline miss', async () => {
-  icon.mockResolvedValueOnce(null).mockRejectedValueOnce(Error('timeout')).mockResolvedValueOnce(data);
+  icon.mockRejectedValueOnce(Error('timeout'));
+  stored.mockResolvedValueOnce([null]).mockResolvedValueOnce([null]).mockResolvedValueOnce([data]);
   const view = render(<AppIcon app={app} online={false} />);
   await act(async () => {});
   view.rerender(<AppIcon app={app} online />);
   await act(async () => {});
   view.rerender(<AppIcon app={app} online={false} />);
   await act(async () => {});
-  expect(icon.mock.calls).toEqual([[app.id, false], [app.id, true], [app.id, false]]);
+  expect(icon.mock.calls).toEqual([[app.id, true]]);
+  expect(stored.mock.calls).toEqual(Array(3).fill([[app.id]]));
   expect(view.container.querySelector('img')?.src).toBe(data);
 });
 
@@ -92,4 +98,46 @@ it('isolates images, pending lookups and backoff when the same ID changes catalo
   await act(async () => {});
   expect(icon).toHaveBeenCalledTimes(4);
   expect(view.container.querySelector('img')?.src).toBe(data);
+});
+
+it('fills a page of stored icons with one request per 48 rows and no online request offline', async () => {
+  stored.mockImplementation(async ids => ids.map(id => id.endsWith('7') ? null : data));
+  const rows = Array.from({ length: 50 }, (_, index) => ({ ...app, id: 'page/' + index }));
+  const view = render(<>{rows.map(row => <AppIcon key={row.id} app={row} online={false} />)}</>);
+  await act(async () => {});
+  expect(stored.mock.calls.map(([ids]) => ids.length)).toEqual([48, 2]);
+  expect(icon).not.toHaveBeenCalled();
+  expect(view.container.querySelectorAll('img')).toHaveLength(45);
+  expect(view.container.querySelectorAll('.app-icon-frame')).toHaveLength(50);
+});
+
+it('shows the stored icon while checking, and a failed or late answer never brings back an older one', async () => {
+  const fresh = 'data:image/png;base64,AQ==';
+  let check!: (url: string | null) => void;
+  let local!: (urls: string[]) => void;
+  stored.mockResolvedValueOnce([data]);
+  icon.mockReturnValueOnce(new Promise(resolve => { check = resolve; }));
+  const view = render(<AppIcon app={{ ...app, id: 'org/kept' }} online />);
+  await act(async () => {});
+  expect(view.container.querySelector('img')?.src).toBe(data);
+  await act(async () => check(null));
+  expect(view.container.querySelector('img')?.src).toBe(data);
+  stored.mockReturnValueOnce(new Promise(resolve => { local = resolve; }));
+  icon.mockResolvedValueOnce(fresh);
+  view.rerender(<AppIcon app={{ ...app, id: 'org/raced' }} online />);
+  await act(async () => {});
+  await act(async () => local([data]));
+  expect(view.container.querySelector('img')?.src).toBe(fresh);
+});
+
+it('applies a newly chosen source to every list showing the project, including initials', async () => {
+  stored.mockResolvedValue([data, data]);
+  const row = { ...app, id: 'wild/project' };
+  const view = render(<><AppIcon app={row} online={false} /><AppIcon app={{ ...row, source: 'unknown' }} online={false} />
+    <AppIcon app={{ ...row, id: 'wild/other' }} online={false} /></>);
+  await act(async () => {});
+  act(() => chooseIcon('0:wild/project', 'data:image/png;base64,AQ=='));
+  expect(Array.from(view.container.querySelectorAll('img'), image => image.src.slice(-4))).toEqual(['AQ==', 'AQ==']);
+  act(() => chooseIcon('0:wild/project', null));
+  expect(view.container.querySelectorAll('img')).toHaveLength(0);
 });

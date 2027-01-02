@@ -1,0 +1,24 @@
+12.2 中文 ['中文true', 'ENfalse'] '      \n\n官方网站\xa0· 扩展商店\xa0· 下载地址\xa0|\u2002English\xa0· 中文\xa0· 日本語\xa0· 正體中文\xa0· Tiếng\xa0Việt\n\n企业赞助\nLogo\t介绍\n\tSwiftproxy 在全球 220 多个地区提供 9,000 多万个干净的住宅 IP，支持轮换和静态代理，可用于跨地区下载和访问受地理限制的内容。支持灵'
+14.9 EN ['中文false', 'ENtrue'] '      \n\nOfficial\xa0Website\xa0· Extension\xa0Store\xa0· Download\xa0|\u2002English\xa0· 中文\xa0· 日本語\xa0· 正體中文\xa0· Tiếng\xa0Việt\n\nSponsors\nLogo\tDescription\n\tSwiftproxy offers 90M+ clean resident'
+15.7 files APK 选择
+2
+
+设备架构（按优先顺序）x86_64
+
+Gopeed-v2.1.0-android-x86_64.apk
+x86_64 · 匹配设备架构 · 推荐
+已选
+Gopeed-v2.1.0-android.apk
+未标明架构 · 待检查
+选用
+
+官方目录包名 · com.gopeed.gopeed
+15.7 similar ['QB | qBittorrent | 自由开源的 BitTorrent 客户端，基于 Qt 工具包构建，无广告，支持远程 Web 控制。 | 包含关键词: bt / 下载器#查看 qBittorrent 详情', 'MO | Motrix | 全能开源下载工具，支持 HTTP、FTP、BT、磁力链接等多协议，界面清爽极简。 | 包含关键词: 全能下载器 / 磁力链#查看 Motrix 详情', 'YT | yt-dlp | 功能极其强大的开源音视频命令行下载工具，支持上千个视频网站与高清格式提取。 | 包含关键词: 下载器#查看 yt-dlp 详情', 'PE | Persepolis | aria2 的图形前端下载管理器，多线程断点续传与视频下载。 | 包含关键词: 下载器 / download#查看 Persepolis 详情']
+2.1 A before {'title': 'Gopeed', 'repo': 'gopeedlab/gopeed', 'icon': 0, 'readme': '      \n\nOfficial\xa0Website\xa0· Extension\xa0Store\xa0· Download\xa0|\u2002Engl', 'lang': 'EN', 'apk': ['Gopeed-v2.1.0-android-x86_64.apk|x86_64 · 匹配设备架构 · 推荐|已选', 'Gopeed-v2.1.0-android.apk|未标明架构 · 待检查|选用'], 'scroll': 15253, 'busy': False}
+19.3 B slow {'title': 'Motrix', 'repo': 'agalwood/motrix', 'icon': 0, 'readme': 'Motrix\n\n简洁易用、功能丰富的现代下载管理器\n\n  \n\nEnglish | 简体中文\n\n简介\n\nMotrix 是一', 'lang': '中文', 'apk': [], 'scroll': 0, 'busy': False}
+19.8 B slow {'title': 'Motrix', 'repo': 'agalwood/motrix', 'icon': 0, 'readme': 'Motrix\n\n简洁易用、功能丰富的现代下载管理器\n\n  \n\nEnglish | 简体中文\n\n简介\n\nMotrix 是一', 'lang': '中文', 'apk': [], 'scroll': 0, 'busy': False}
+20.4 B slow {'title': 'Motrix', 'repo': 'agalwood/motrix', 'icon': 0, 'readme': 'Motrix\n\n简洁易用、功能丰富的现代下载管理器\n\n  \n\nEnglish | 简体中文\n\n简介\n\nMotrix 是一', 'lang': '中文', 'apk': [], 'scroll': 0, 'busy': False}
+22.3 back early {'title': 'Gopeed', 'repo': 'gopeedlab/gopeed', 'icon': 0, 'readme': '      \n\nOfficial\xa0Website\xa0· Extension\xa0Store\xa0· Download\xa0|\u2002Engl', 'lang': 'EN', 'apk': ['Gopeed-v2.1.0-android-x86_64.apk|x86_64 · 匹配设备架构 · 推荐|已选', 'Gopeed-v2.1.0-android.apk|未标明架构 · 待检查|选用'], 'scroll': 15253, 'busy': False}
+31.2 B later {'title': 'Motrix', 'repo': 'agalwood/motrix', 'icon': 0, 'readme': 'Motrix\n\n简洁易用、功能丰富的现代下载管理器\n\n  \n\nEnglish | 简体中文\n\n简介\n\nMotrix 是一', 'lang': '中文', 'apk': [], 'scroll': 0, 'busy': False}
+32.4 A again {'title': 'Gopeed', 'repo': 'gopeedlab/gopeed', 'icon': 0, 'readme': '      \n\nOfficial\xa0Website\xa0· Extension\xa0Store\xa0· Download\xa0|\u2002Engl', 'lang': 'EN', 'apk': ['Gopeed-v2.1.0-android-x86_64.apk|x86_64 · 匹配设备架构 · 推荐|已选', 'Gopeed-v2.1.0-android.apk|未标明架构 · 待检查|选用'], 'scroll': 15253, 'busy': False}
+38.4 A settled {'title': 'Gopeed', 'repo': 'gopeedlab/gopeed', 'icon': 0, 'readme': '      \n\nOfficial\xa0Website\xa0· Extension\xa0Store\xa0· Download\xa0|\u2002Engl', 'lang': 'EN', 'apk': ['Gopeed-v2.1.0-android-x86_64.apk|x86_64 · 匹配设备架构 · 推荐|已选', 'Gopeed-v2.1.0-android.apk|未标明架构 · 待检查|选用'], 'scroll': 15253, 'busy': False}

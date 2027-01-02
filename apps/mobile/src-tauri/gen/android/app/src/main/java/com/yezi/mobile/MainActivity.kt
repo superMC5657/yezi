@@ -29,6 +29,7 @@ class MainActivity : TauriActivity() {
 
     private var browser: WebView? = null
     internal val catalogDocuments = CatalogDocuments(this)
+    internal val fileExports = FileExports(this)
     private var darkCanvas: Boolean? = null
 
     internal fun applyTheme(dark: Boolean?): Boolean {

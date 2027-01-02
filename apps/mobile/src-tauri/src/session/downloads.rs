@@ -4,7 +4,7 @@ use yezi_core::services::{ApkSnapshot, StartApk};
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Cancel {
-    attempt_id: String,
+    pub(super) attempt_id: String,
 }
 
 // Tauri deserializes named arguments separately and ignores extra siblings.

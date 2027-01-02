@@ -14,6 +14,7 @@
 @import "../../tauri/src/styles/components-feedback.css";
 @import "../../tauri/src/styles/components-modal.css";
 @import "../../tauri/src/styles/components-toast.css";
+@import "../../tauri/src/styles/components-readme.css";
 @import "../../tauri/src/styles/utilities-a11y.css";
 
 /* The embedded module cannot start on the stock Android 7 WebView. */
@@ -40,6 +41,7 @@
 
 .btn-fluent.btn-icon-only { min-width: 44px; }
 .btn-fluent svg { width: 18px; height: 18px; }
+.btn-fluent .copy-icon svg { width: 16px; height: 16px; }
 
 main, .brand-bar {
   width: 100%;
@@ -139,6 +141,7 @@ dd { text-align: end; color: var(--text-secondary); overflow-wrap: anywhere; }
 }
 .app-window:has(> nav) .toast-container { bottom: 80px; }
 .toast { align-items: center; padding-block: 4px; }
+.toast-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .toast-close-btn { width: 44px; height: 44px; margin: 0; opacity: 1; }
 
 nav {
@@ -289,6 +292,66 @@ button:focus-visible { outline-offset: -1px; }
 .intro, .changelog, .release-note { font-size: var(--font-md); color: var(--text-secondary); }
 .changelog { white-space: pre-wrap; line-height: 1.65; }
 .release-note { margin-block: 12px; }
+
+.detail-page > .status-tag { display: inline-flex; align-items: center; gap: 4px; margin-bottom: 8px; }
+.detail-page > .status-tag svg { width: 14px; height: 14px; }
+.release-facts { margin-top: 12px; }
+.release-facts > div { padding-block: 10px; }
+dd:has(> .btn-fluent) { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-block: -10px; }
+/* The touch area reaches into the padding of the row around it. */
+.text-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 44px;
+  margin-block: -12px;
+  color: var(--brand-primary);
+  font: inherit;
+  text-align: inherit;
+  overflow-wrap: anywhere;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+.text-link > bdi { min-width: 0; }
+.text-link > svg { flex: none; }
+.section-heading, .readme-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 8px; margin-top: 8px; }
+
+.release-files > h3 { margin-block: 8px 0; }
+.release-files > h3 > .btn-fluent { margin-inline: -8px; width: calc(100% + 16px); font-size: inherit; font-weight: inherit; }
+.release-files h4 { margin-block: 12px 0; color: var(--text-secondary); font-size: var(--font-base); font-weight: var(--font-weight-medium); }
+.release-file-list > li { padding-block: 12px; overflow-wrap: anywhere; }
+.release-file-list > li + li { border-top: 1px solid var(--border-subtle); }
+.release-file-list > li > bdi { display: block; font-weight: var(--font-weight-medium); user-select: text; }
+.release-file-list p { color: var(--text-secondary); font-size: var(--font-base); line-height: 1.5; }
+.release-file-list .task-status { color: var(--text-primary); }
+.file-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.file-hash { user-select: text; font-family: ui-monospace, monospace; }
+
+.changelog .readme-markdown-body { white-space: normal; color: inherit; }
+.readme-markdown-body { font-size: var(--font-md); user-select: text; animation: none; }
+.readme-markdown-body :is(pre, table) { overscroll-behavior-x: contain; }
+.readme-markdown-body :is(th, td) { min-width: 6em; word-break: normal; overflow-wrap: break-word; }
+.readme-markdown-body pre { margin-top: 0; }
+.readme-markdown-body :is(code, pre) { font-size: var(--font-base); }
+.readme-markdown-body :is(h1, h2, h3, h4, h5, h6) { display: block; scroll-margin-top: 8px; }
+.readme-markdown-body :is(ul, ol) { list-style: revert; }
+.readme-markdown-body .readme-missing { padding: 4px 8px; background: var(--bg-fill-control); color: var(--text-secondary); font-size: var(--font-base); }
+.readme-code-head { padding-block: 0; }
+.readme-page .segmented-item { height: auto; min-height: 44px; max-height: none; min-width: 44px; font-size: var(--font-md); }
+.readme-outline { display: block; padding: 4px 0; background: var(--bg-card); border: none; }
+.readme-outline button { min-height: 44px; font-size: var(--font-md); }
+.markdown-alert { margin-bottom: 12px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--bg-fill-control); }
+.markdown-alert-title { color: var(--text-secondary); font-weight: var(--font-weight-medium); }
+.markdown-alert > :last-child { margin-bottom: 0; }
+.detail-page h3 { scroll-margin-top: 12px; }
+
+.image-preview .modal-header { flex: none; }
+.image-preview .readme-preview-tools { flex: none; gap: 0 4px; padding: 4px; }
+.readme-image-stage { overflow: hidden; display: grid; place-items: center; }
+.readme-image-stage img { width: 100%; height: 100%; min-width: 0; min-height: 0; transform-origin: center; }
+.readme-image-stage:focus-visible { outline-offset: -2px; }
 
 .apk-picker { overflow-wrap: anywhere; }
 .apk-options, .apk-files {

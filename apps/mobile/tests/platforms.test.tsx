@@ -65,7 +65,8 @@ function shell(capabilities: Capabilities) {
 
 function assertNoBridge() {
   const common: string[] = [CMD.startup, CMD.home, CMD.browse, CMD.detail, CMD.favorites, CMD.toggle, CMD.icon, CMD.account,
-    CMD.categories, CMD.searchHistory, CMD.searchOnline, CMD.trendBoard, CMD.trendCards, CMD.platforms];
+    CMD.categories, CMD.searchHistory, CMD.searchOnline, CMD.trendBoard, CMD.trendCards, CMD.platforms,
+    CMD.confirmedIcons, CMD.iconSource, CMD.similar, CMD.recentViews, CMD.readme, CMD.prepareReadme, CMD.readmeImage];
   for (const [, args] of calls(CMD.account)) expect(args).toEqual({ request: { action: 'read' } });
   expect(api.mock.calls.filter(([name]) => !common.includes(name))).toEqual([]);
 }

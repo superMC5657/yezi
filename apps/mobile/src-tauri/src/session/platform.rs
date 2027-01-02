@@ -59,6 +59,12 @@ pub(super) struct Capabilities {
     documents: bool,
     pub(super) copy_verification: bool,
     pub(super) open_verification: bool,
+    /// Saving release files through the system document picker.
+    export_files: bool,
+    /// Opening web pages in the system browser.
+    open_links: bool,
+    /// Copying text and pictures through the system clipboard.
+    clipboard: bool,
 }
 
 impl Platform {
@@ -82,6 +88,22 @@ impl Platform {
         self == Self::Android
     }
 
+    pub(super) fn has_links(self) -> bool {
+        self == Self::Android
+    }
+
+    pub(super) fn has_clipboard(self) -> bool {
+        self == Self::Android
+    }
+
+    pub(super) fn has_exports(self) -> bool {
+        self == Self::Android
+    }
+
+    pub(super) fn require_exports(self) -> Reply<()> {
+        self.has_exports().then_some(()).ok_or("unsupported")
+    }
+
     pub(super) fn require_apk(self) -> Reply<()> {
         self.has_apk().then_some(()).ok_or("unsupported")
     }
@@ -100,6 +122,9 @@ impl Platform {
             documents: self.has_documents(),
             copy_verification: android,
             open_verification: android,
+            export_files: self.has_exports(),
+            open_links: self.has_links(),
+            clipboard: self.has_clipboard(),
         }
     }
 

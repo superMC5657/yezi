@@ -1,12 +1,14 @@
 # Android 与桌面功能对照
 
-[总规格](spec.md) · [最终核对工单](../android-22-parity/issues/01-audit.md) · 基线 `4ac2b541` · **01–11（含 09A）已实施并评审，完整对照待 22 验收**
+[总规格](spec.md) · [最终核对工单](../android-22-parity/issues/01-audit.md) · 基线 `4ac2b541` · **01–11（含 09A）已实施并评审，12 已实施待评审，完整对照待 22 验收**
 
-[09A 复验](../android-09a-platform/evidence/review/README.md) · [10 复验和集成结果](../android-10-account/evidence/review/README.md) · [11 评审和复验](../android-11-discovery/evidence/review/README.md) · [下一步 12](../android-12-detail/spec.md) · [08 正式发布仍受阻](../android-08-release/evidence/decision.md)
+[09A 复验](../android-09a-platform/evidence/review/README.md) · [10 复验和集成结果](../android-10-account/evidence/review/README.md) · [11 评审和复验](../android-11-discovery/evidence/review/README.md) · [12 开发验证](../android-12-detail/evidence/README.md) · [下一步 13](../android-13-library/spec.md) · [08 正式发布仍受阻](../android-08-release/evidence/decision.md)
 
 产品 `23c6bc98` 的 152 个桌面 Tauri 命令在下列命令表各出现一次。10 的账号入口、设备码、身份读取和退出已接通。授权服务和两组账号使用本地回放。详情可登录并返回，Star、关注、画像和广场评论仅验证消费者替身，真实页面与写入留给对应工单。两个 Android 渠道和宿主模拟 iOS 的结果分列于[测试与设备记录](../android-10-account/evidence/review/README.md)。
 
 11 接通了分类、最新、在线搜索、历史和六个趋势榜，对应的 15 个桌面命令由七个移动命令承接，见[命令对照](../android-11-discovery/evidence/README.md#桌面入口与共享路径)。两轮评审已完成，最终产品 `a9b7d5af` 的两个渠道在模拟器上联网和离线[复验](../android-11-discovery/evidence/review/README.md)，iOS 为宿主模拟。列表中的「移入收录」待 15 接入，分享待 19。
+
+12 接通了完整详情、README 和发布文件导出，对应的 15 个桌面命令见[命令对照](../android-12-detail/evidence/README.md#桌面入口与共享路径)。产品 `6fa815a7` 的两个渠道在模拟器上[核对](../android-12-detail/evidence/device.md)，iOS 为宿主模拟，待评审。开发者主页和关注待 13 接入，后台下载队列待 18。
 
 [09A](../android-09a-platform/spec.md) 依据 [ADR-0045](../../docs/adr/0045-mobile-platform-boundaries.md) 横向复验 01–09，不新增桌面命令。10–22 每项分别记录共享业务结果、Android 专属操作和无该能力时的行为。模拟 iOS、Apple 目标构建、模拟器和真机各列证据，不能互相替代。
 

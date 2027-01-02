@@ -1,0 +1,633 @@
+//! 当前发布文件的下载和导出。文件先存入应用私有目录，核对后再写到用户选定的位置。
+//!
+//! 与 APK 安装互不相通：不写下载回执、安装会话或已装记录，所用的键也不能选中 APK。
+//! 任务只属于本次运行，重新启动时清空私有目录。
+use super::catalog_detail::browse::files::{self, Source};
+use crate::{
+    models::{ApkChecksum, ReleaseAsset},
+    repositories::detail_service,
+    runtime::CoreRuntime,
+    AppState,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    fs,
+    future::Future,
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tokio::sync::watch;
+use yezi_net::transfer::{self, PrivateError};
+
+type Result<T> = std::result::Result<T, &'static str>;
+const STALE: &str = "file_changed";
+const STORAGE: &str = "storage_failed";
+const PART: &str = "transfer.part";
+/// 壳只按任务编号读取这个文件，不接收路径。
+const READY: &str = "ready.bin";
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StartExport {
+    app_id: String,
+    file_key: String,
+    attempt_id: String,
+    previous_attempt_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Status {
+    Downloading,
+    /// 已在私有目录，等待选择保存位置。
+    Ready,
+    Saving,
+    Saved,
+    Cancelled,
+    Failed,
+    Blocked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Digest {
+    Pending,
+    Verified,
+    /// 发布方没有提供摘要，只记录实际值。
+    Unverified,
+    Mismatch,
+    Conflict,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct Task {
+    attempt_id: String,
+    app_id: String,
+    file_key: String,
+    file_name: String,
+    release_repo: String,
+    version: String,
+    status: Status,
+    received: u64,
+    total: Option<u64>,
+    sha256: Option<String>,
+    digest: Digest,
+    reason: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExportSnapshot {
+    revision: u64,
+    tasks: Vec<Task>,
+}
+
+/// 交给壳写出的文件。`attempt_id` 定位私有文件，`file_name` 只作为建议名称。
+#[derive(Debug, Clone)]
+pub struct ExportFile {
+    pub attempt_id: String,
+    pub file_name: String,
+    pub bytes: u64,
+}
+
+/// 系统选择器和写入的结果，由壳按实际写出的字节填写。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum SaveReceipt {
+    Saved { bytes: u64, sha256: String },
+    Cancelled,
+    Unwritable,
+    NoSpace,
+    Unavailable,
+}
+
+impl Task {
+    fn busy(&self) -> bool {
+        matches!(self.status, Status::Downloading | Status::Saving)
+    }
+
+    fn fail(&mut self, reason: &'static str) {
+        self.status = match reason {
+            "network_failed" | "no_space" | STORAGE | "interrupted" => Status::Failed,
+            _ => Status::Blocked,
+        };
+        self.reason = Some(reason);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Registry {
+    revision: u64,
+    tasks: Vec<Task>,
+    running: HashMap<String, watch::Sender<bool>>,
+}
+
+fn root(state: &AppState) -> PathBuf {
+    state.data_dir.join("file-exports")
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+fn storage_error(e: io::Error) -> &'static str {
+    if e.kind() == io::ErrorKind::StorageFull {
+        "no_space"
+    } else {
+        STORAGE
+    }
+}
+
+fn discard(dir: &Path) {
+    // 不跟随链接，也不递归删除未知文件。
+    if dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        for name in [PART, READY] {
+            let _ = fs::remove_file(dir.join(name));
+        }
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+/// 按本机详情重新得到文件来源。`fresh` 要求详情仍在有效期内。
+fn resolve(
+    state: &AppState,
+    app: &str,
+    key: &str,
+    fresh: bool,
+) -> Result<(files::Inventory, Source)> {
+    let detail = detail_service::cached_app_detail(state, app)
+        .map_err(|_| STALE)?
+        .filter(|row| !fresh || row.is_stale != Some(true))
+        .ok_or(STALE)?;
+    let repo = state
+        .db()
+        .map_err(|_| STORAGE)?
+        .release_source(app)
+        .map_err(|_| STALE)?;
+    let inventory = files::inventory(state, app, &repo, &detail)
+        .map_err(|_| STALE)?
+        .ok_or(STALE)?;
+    let source = inventory.source(key).cloned().ok_or(STALE)?;
+    Ok((inventory, source))
+}
+
+impl Registry {
+    fn access<T>(state: &AppState, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let mut guard = state.file_exports.lock().map_err(|_| STORAGE)?;
+        if guard.is_none() {
+            let root = root(state);
+            fs::create_dir_all(&root).map_err(storage_error)?;
+            if !root.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                return Err(STORAGE);
+            }
+            for entry in fs::read_dir(&root).map_err(storage_error)?.flatten() {
+                if entry.file_name().to_str().is_some_and(valid_id) {
+                    discard(&entry.path());
+                }
+            }
+            *guard = Some(Self::default());
+        }
+        f(guard.as_mut().expect("initialized registry"))
+    }
+
+    fn snapshot(&self) -> ExportSnapshot {
+        ExportSnapshot {
+            revision: self.revision,
+            tasks: self.tasks.clone(),
+        }
+    }
+
+    fn begin(
+        &mut self,
+        state: &Arc<AppState>,
+        req: StartExport,
+    ) -> Result<(Attempt, files::Inventory, Source, ExportSnapshot)> {
+        let id = req.attempt_id;
+        if !valid_id(&id) || req.file_key.len() != 64 {
+            return Err(STALE);
+        }
+        let app = super::require_app_id(&req.app_id).map_err(|_| STALE)?;
+        if !req.app_id.eq_ignore_ascii_case(&app) {
+            return Err(STALE);
+        }
+        let prev = self
+            .tasks
+            .iter()
+            .position(|t| t.app_id == app && t.file_key == req.file_key);
+        // 请求可能在页面关闭后才到达，只接受看到过当前任务的那一次。
+        if self.tasks.iter().any(|t| t.attempt_id == id)
+            || prev.is_some_and(|i| self.tasks[i].busy())
+            || prev.map(|i| &self.tasks[i].attempt_id) != req.previous_attempt_id.as_ref()
+        {
+            return Err("already_started");
+        }
+        let (inventory, source) = resolve(state, &app, &req.file_key, true)?;
+        let dir = root(state).join(&id);
+        fs::create_dir(&dir).map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                "already_started"
+            } else {
+                storage_error(e)
+            }
+        })?;
+        if let Some(i) = prev {
+            let old = self.tasks.remove(i);
+            discard(&root(state).join(old.attempt_id));
+        }
+        let task = Task {
+            attempt_id: id.clone(),
+            app_id: app,
+            file_key: req.file_key,
+            file_name: source.asset.name.clone(),
+            release_repo: source.repo.clone(),
+            version: source.version.clone(),
+            status: Status::Downloading,
+            received: 0,
+            total: (source.asset.size_bytes > 0).then_some(source.asset.size_bytes),
+            sha256: None,
+            digest: Digest::Pending,
+            reason: None,
+        };
+        let (sender, stop) = watch::channel(false);
+        self.running.insert(id, sender);
+        self.tasks.insert(0, task.clone());
+        self.revision += 1;
+        let attempt = Attempt {
+            state: state.clone(),
+            task,
+            dir,
+            stop,
+            started: std::time::Instant::now(),
+        };
+        Ok((attempt, inventory, source, self.snapshot()))
+    }
+
+    fn update(&mut self, id: &str, from: Status, f: impl FnOnce(&mut Task)) -> bool {
+        let Some(task) = self
+            .tasks
+            .iter_mut()
+            .find(|t| t.attempt_id == id && t.status == from)
+        else {
+            return false;
+        };
+        f(task);
+        self.revision += 1;
+        true
+    }
+
+    fn progress(state: &AppState, id: &str, received: u64, total: u64) -> bool {
+        Self::access(state, |r| {
+            Ok(r.update(id, Status::Downloading, |task| {
+                task.received = received;
+                task.total = (total > 0).then_some(total).or(task.total);
+            }))
+        })
+        .unwrap_or(false)
+    }
+
+    /// 取消下载，或放弃已下载但未保存的文件。正在写出时由壳中止写入。
+    fn cancel(&mut self, state: &AppState, id: &str) {
+        if let Some(signal) = self.running.remove(id) {
+            signal.send_replace(true);
+        }
+        let stop = |task: &mut Task| {
+            task.status = Status::Cancelled;
+            task.reason = None;
+        };
+        if self.update(id, Status::Downloading, stop) || self.update(id, Status::Ready, stop) {
+            discard(&root(state).join(id));
+        }
+    }
+}
+
+struct Attempt {
+    state: Arc<AppState>,
+    task: Task,
+    dir: PathBuf,
+    stop: watch::Receiver<bool>,
+    started: std::time::Instant,
+}
+
+impl Attempt {
+    async fn run<F: Future<Output = std::result::Result<(u64, String), PrivateError>>>(
+        &mut self,
+        source: Source,
+        checksum: impl Future<Output = (Option<String>, ApkChecksum)>,
+        fetch: impl FnOnce(ReleaseAsset, PathBuf, watch::Receiver<bool>) -> F,
+    ) -> Result<()> {
+        let mut asset = source.asset;
+        let mut stop = self.stop.clone();
+        let (sha256, basis) = tokio::select! {
+            biased;
+            _ = transfer::wait_cancelled(Some(&mut stop)) => return Err("cancelled"),
+            found = checksum => found,
+        };
+        match (basis, &sha256) {
+            (ApkChecksum::Available, Some(_)) | (ApkChecksum::Absent, None) => {}
+            (ApkChecksum::Conflict, _) => {
+                self.task.digest = Digest::Conflict;
+                return Err("digest_conflict");
+            }
+            _ => {
+                self.task.digest = Digest::Unavailable;
+                return Err("digest_unavailable");
+            }
+        }
+        asset.sha256 = sha256;
+        let proven = asset.sha256.is_some();
+        let size = asset.size_bytes;
+        let part = self.dir.join(PART);
+        let (received, sha) = fetch(asset, part.clone(), self.stop.clone())
+            .await
+            .map_err(|err| match err {
+                PrivateError::Network => "network_failed",
+                PrivateError::Storage(e) => storage_error(e),
+                PrivateError::Cancelled => "cancelled",
+                PrivateError::InvalidDigest => {
+                    self.task.digest = Digest::Unavailable;
+                    "digest_unavailable"
+                }
+                PrivateError::Mismatch { actual, .. } => {
+                    self.task.digest = Digest::Mismatch;
+                    self.task.sha256 = Some(actual);
+                    "digest_mismatch"
+                }
+            })?;
+        if received == 0 || (size > 0 && received != size) {
+            return Err("network_failed");
+        }
+        self.task.received = received;
+        self.task.total = Some(received);
+        self.task.sha256 = Some(sha);
+        self.task.digest = if proven {
+            Digest::Verified
+        } else {
+            Digest::Unverified
+        };
+        fs::rename(part, self.dir.join(READY)).map_err(storage_error)
+    }
+
+    fn finish(mut self, result: Result<()>) {
+        match result {
+            Ok(()) => self.task.status = Status::Ready,
+            Err("cancelled") => self.task.status = Status::Cancelled,
+            Err(reason) => self.task.fail(reason),
+        }
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        let task = self.task.clone();
+        let _ = Registry::access(&self.state, |r| {
+            r.running.remove(&task.attempt_id);
+            // 已取消的任务不会被晚到的结果改写。
+            r.update(&task.attempt_id, Status::Downloading, |entry| {
+                let (received, total) = (entry.received, entry.total);
+                *entry = task.clone();
+                if entry.received == 0 {
+                    entry.received = received;
+                    entry.total = total;
+                }
+            });
+            let kept = r
+                .tasks
+                .iter()
+                .any(|t| t.attempt_id == task.attempt_id && t.status == Status::Ready);
+            if !kept {
+                discard(&self.dir);
+            }
+            Ok(())
+        });
+    }
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        // 运行时关闭或任务中断时也要结束状态并清掉半成品。
+        if self.task.status == Status::Downloading {
+            self.task.fail("interrupted");
+            self.settle();
+        }
+        let mut event = yezi_net::z_log::WideEvent::new("download", "export_finished")
+            .with_started(self.started);
+        event.field("result", format_args!("{:?}", self.task.status));
+        match self.task.reason {
+            Some(reason) => {
+                event.field("reason", reason);
+                event.warn();
+            }
+            None => event.info(),
+        }
+    }
+}
+
+/// 写出期间持有。没有收到结果就结束时，文件退回等待保存。
+struct Saving {
+    state: Arc<AppState>,
+    id: String,
+    open: bool,
+}
+
+impl Saving {
+    fn settle(mut self, f: impl FnOnce(&mut Task)) {
+        self.open = false;
+        self.apply(f);
+    }
+
+    fn apply(&self, f: impl FnOnce(&mut Task)) {
+        let _ = Registry::access(&self.state, |r| {
+            r.update(&self.id, Status::Saving, f);
+            if r.tasks
+                .iter()
+                .any(|t| t.attempt_id == self.id && t.status != Status::Ready)
+            {
+                discard(&root(&self.state).join(&self.id));
+            }
+            Ok(())
+        });
+    }
+}
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        if self.open {
+            self.apply(|task| {
+                task.status = Status::Ready;
+                task.reason = Some("save_interrupted");
+            });
+        }
+    }
+}
+
+async fn save<F: Future<Output = Option<SaveReceipt>>>(
+    state: Arc<AppState>,
+    id: String,
+    write: impl FnOnce(ExportFile) -> F,
+    notify: &impl Fn(),
+) -> Result<()> {
+    let task = Registry::access(&state, |r| {
+        let task = r
+            .tasks
+            .iter()
+            .find(|t| t.attempt_id == id && t.status == Status::Ready)
+            .cloned()
+            .ok_or(STALE)?;
+        r.update(&id, Status::Ready, |task| {
+            task.status = Status::Saving;
+            task.reason = None;
+        });
+        Ok(task)
+    })?;
+    let saving = Saving {
+        state: state.clone(),
+        id: id.clone(),
+        open: true,
+    };
+    notify();
+    let checked = {
+        let (state, task) = (state.clone(), task.clone());
+        let path = root(&state).join(&id).join(READY);
+        tokio::task::spawn_blocking(move || {
+            // 换版后不能把旧版文件当成当前发布导出；离线时按本机最后一次详情核对。
+            resolve(&state, &task.app_id, &task.file_key, false)?;
+            let intact = path.symlink_metadata().is_ok_and(|m| m.is_file())
+                && transfer::sha256_of_file_blocking(&path).is_ok_and(|(bytes, sha)| {
+                    bytes == task.received && Some(&sha) == task.sha256.as_ref()
+                });
+            intact.then_some(()).ok_or(STALE)
+        })
+        .await
+        .unwrap_or(Err(STORAGE))
+    };
+    if let Err(reason) = checked {
+        saving.settle(|task| task.fail(reason));
+        return Err(reason);
+    }
+    let receipt = write(ExportFile {
+        attempt_id: id,
+        file_name: task.file_name.clone(),
+        bytes: task.received,
+    })
+    .await;
+    saving.settle(|entry| {
+        (entry.status, entry.reason) = match receipt {
+            Some(SaveReceipt::Saved { bytes, sha256 })
+                if bytes == task.received && Some(&sha256) == task.sha256.as_ref() =>
+            {
+                (Status::Saved, None)
+            }
+            Some(SaveReceipt::Saved { .. }) => (Status::Ready, Some("save_incomplete")),
+            Some(SaveReceipt::Cancelled) => (Status::Ready, None),
+            Some(SaveReceipt::Unwritable) => (Status::Ready, Some("target_unwritable")),
+            Some(SaveReceipt::NoSpace) => (Status::Ready, Some("target_no_space")),
+            Some(SaveReceipt::Unavailable) => (Status::Ready, Some("picker_unavailable")),
+            None => (Status::Ready, Some("save_interrupted")),
+        };
+    });
+    Ok(())
+}
+
+impl CoreRuntime {
+    pub async fn file_exports(&self) -> Result<ExportSnapshot> {
+        let state = self.state.clone();
+        self.tokio
+            .spawn_blocking(move || Registry::access(&state, |r| Ok(r.snapshot())))
+            .await
+            .map_err(|_| STORAGE)?
+    }
+
+    pub async fn start_file_export(
+        self: &Arc<Self>,
+        request: StartExport,
+        notify: impl Fn() + Send + Sync + 'static,
+    ) -> Result<ExportSnapshot> {
+        let core = self.clone();
+        self.tokio
+            .spawn_blocking(move || {
+                let (mut attempt, inventory, source, snapshot) =
+                    Registry::access(&core.state, |r| r.begin(&core.state, request))?;
+                let accepted = core.spawn_observer(Box::pin(async move {
+                    let state = attempt.state.clone();
+                    let id = attempt.task.attempt_id.clone();
+                    let asked = source.clone();
+                    let result = attempt
+                        .run(
+                            source,
+                            state.scope(inventory.checksum(&asked)),
+                            |asset, path, stop| {
+                                let (state, id, notify) = (&state, &id, &notify);
+                                state.scope(async move {
+                                    transfer::download_for_export(
+                                        &asset,
+                                        &state.mirror,
+                                        &path,
+                                        stop,
+                                        |received, total, _| {
+                                            if Registry::progress(state, id, received, total) {
+                                                notify();
+                                            }
+                                        },
+                                    )
+                                    .await
+                                })
+                            },
+                        )
+                        .await;
+                    let _ = tokio::task::spawn_blocking(move || attempt.finish(result)).await;
+                    notify();
+                }));
+                accepted.then_some(snapshot).ok_or("session_stopped")
+            })
+            .await
+            .map_err(|_| STORAGE)?
+    }
+
+    pub async fn cancel_file_export(&self, id: String) -> Result<ExportSnapshot> {
+        if !valid_id(&id) {
+            return Err(STALE);
+        }
+        let state = self.state.clone();
+        self.tokio
+            .spawn_blocking(move || {
+                Registry::access(&state, |r| {
+                    r.cancel(&state, &id);
+                    Ok(r.snapshot())
+                })
+            })
+            .await
+            .map_err(|_| STORAGE)?
+    }
+
+    /// 复核私有文件后交给 `write` 写出，只有写出的字节与已核对的文件一致才算保存成功。
+    pub async fn save_file_export<F>(
+        &self,
+        id: String,
+        write: impl FnOnce(ExportFile) -> F + Send + 'static,
+        notify: impl Fn() + Send + Sync + 'static,
+    ) -> Result<ExportSnapshot>
+    where
+        F: Future<Output = Option<SaveReceipt>> + Send + 'static,
+    {
+        if !valid_id(&id) {
+            return Err(STALE);
+        }
+        let state = self.state.clone();
+        self.tokio
+            .spawn(async move {
+                let result = save(state.clone(), id, write, &notify).await;
+                notify();
+                result?;
+                Registry::access(&state, |r| Ok(r.snapshot()))
+            })
+            .await
+            .map_err(|_| STORAGE)?
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -25,6 +25,7 @@ pub mod userdata;
 pub mod z_log;
 
 pub use error::{AppError, AppErrorKind, AppResult};
+pub use yezi_model::homepage::validate_external_http_url;
 pub use yezi_model::ReleaseChannel;
 pub use yezi_model::{FetchErrorKind, FetchFailure};
 
@@ -49,6 +50,7 @@ pub struct AppState {
     pub(crate) social_clock: Mutex<crate::launchpad::social::SocialClock>,
     pub(crate) device_login: Mutex<services::oauth::DeviceLogin>,
     apk_tasks: Mutex<Option<services::apk_download::Registry>>,
+    file_exports: Mutex<Option<services::file_export::Registry>>,
     pub github_token: Mutex<Option<String>>,
     /// 清单同步串行互斥锁：防止启动后台增量同步与设置页手动同步并发交叉写库。
     pub sync_lock: tokio::sync::Mutex<()>,
@@ -101,6 +103,7 @@ impl AppState {
             social_clock: Mutex::default(),
             device_login: Mutex::default(),
             apk_tasks: Mutex::default(),
+            file_exports: Mutex::default(),
             github_token: Mutex::new(None),
             sync_lock: tokio::sync::Mutex::new(()),
             login_notice: Default::default(),

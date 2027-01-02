@@ -1,4 +1,5 @@
 mod checksum;
+pub use checksum::file_checksum;
 #[cfg(test)]
 mod tests;
 
@@ -324,6 +325,11 @@ fn reuse_304_cached(
     detail.cached_at = Some(crate::github::http::now_secs());
     detail.is_stale = None;
     Some(detail)
+}
+
+/// 仓库没有 README 或暂时读不到时的占位正文。
+pub(crate) fn placeholder_readme(name: &str, description: &str) -> String {
+    format!("# {name}\n\n{description}")
 }
 
 /// readme 抓取输入束（多参数成束，避免长参数列在 join 点散开）。
@@ -1033,7 +1039,7 @@ impl CatalogService {
             ACCEPT,
             HeaderValue::from_static("application/vnd.github.v3.raw"),
         );
-        let default_readme = format!("# {}\n\n{}", name, desc);
+        let default_readme = placeholder_readme(&name, &desc);
         let probe_branch: String = repo_info
             .as_ref()
             .and_then(|r| r.default_branch.clone())

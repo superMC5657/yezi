@@ -8,6 +8,9 @@ import type { CatalogRow } from './commands';
 import { useStartup } from './useStartup';
 import { useFavorites } from './useFavorites';
 import { useDownloads } from './useDownloads';
+import { useExports } from './useExports';
+import { useRecent } from './useRecent';
+import { Platform } from './project';
 import { DownloadPage } from './Downloads';
 import { Installs, useInstalls, type InstallTarget } from './useInstalls';
 import { InstallDialog, InstallNotices, InstallSupportError } from './Installs';
@@ -41,7 +44,11 @@ interface Route {
   app?: CatalogRow;
   /** Account generation that read `app`. */
   reader?: number;
-  overlay?: 'help' | 'install' | 'manage' | 'account' | Filter;
+  /** Where the detail page was left for another project. */
+  scroll?: number;
+  /** README language chosen on this page. */
+  readme?: string;
+  overlay?: 'help' | 'install' | 'manage' | 'account' | 'image' | Filter;
   purpose?: Purpose;
   install?: InstallTarget;
   management?: ManagementTarget;
@@ -72,6 +79,7 @@ export function App() {
   const canDownload = capabilities?.apk_download === true;
   const appearance = useAppearance(startup.snapshot?.appearance, !!capabilities?.system_theme);
   const downloads = useDownloads(canDownload);
+  const exports = useExports(capabilities?.export_files === true);
   const [route, setRoute] = useState(currentRoute);
   const { tab, device, overlay } = route;
   const [visitedSettings, setVisitedSettings] = useState(!!route.settings);
@@ -82,6 +90,7 @@ export function App() {
   const generation = account.snapshot?.generation;
   const epoch = useAccountEpoch(generation);
   const favorites = useFavorites(startup.snapshot, epoch);
+  const recent = useRecent(startup.snapshot, epoch);
   // A detail page outlives sign-out in the history. Another account only gets the coordinates.
   const app = useMemo(() => route.app?.cataloged === false && route.reader !== undefined && generation !== undefined
     && route.reader !== generation ? withoutDetails(route.app) : route.app, [route.app, route.reader, generation]);
@@ -182,14 +191,25 @@ export function App() {
     }
   }
 
-  const open = (app: CatalogRow) => push({ tab, app, reader: generation });
+  function open(next: CatalogRow) {
+    if (app) history.replaceState({ ...route, scroll: detail.current?.scrollTop }, '');
+    recent.record(next.id);
+    push({ tab, downloads: route.downloads, app: next, reader: generation });
+  }
+  function setReadmeLanguage(readme: string) {
+    const next = { ...route, readme };
+    history.replaceState(next, '');
+    setRoute(next);
+  }
   const manage = (management: ManagementTarget) => push({ ...route, overlay: 'manage', management });
   const topic = device && capabilities?.device ? t('设备信息说明', 'About device info') : route.downloads && canDownload && !app ? t('下载说明', 'About downloads') : t('数据来源', 'Data sources');
   function renderSubpage() {
     if (device) return capabilities?.device ? <Device {...startup} /> : unavailable;
     if (startup.readFailed && !startup.snapshot) return <Notice retry={startup.retry}>{t('无法打开本地目录', 'Can\'t open the local catalog')}</Notice>;
     if (!app) return null;
-    return <DetailPage key={app.id + (app.cataloged === false ? ':' + epoch : '')} app={app} favorites={favorites} downloads={canDownload ? downloads : undefined}
+    return <DetailPage key={app.id + (app.cataloged === false ? ':' + epoch : '')} app={app} favorites={favorites} downloads={canDownload ? downloads : undefined} exports={exports}
+      open={open} scroll={route.scroll} readmeLanguage={route.readme} setReadmeLanguage={setReadmeLanguage}
+      previewing={overlay === 'image'} preview={() => push({ ...route, overlay: 'image' })}
       manage={manage} refreshOnOpen={refreshApp.current === app.id}
       automatic={tab !== 'mine'} offline={startup.offline}
       revision={startup.snapshot && [startup.catalogRevision, startup.snapshot.generation, epoch].join(':')} />;
@@ -199,10 +219,11 @@ export function App() {
     const row = startup.snapshot?.apps?.find(item => item.id === id);
     // The startup preview is paged. Load other projects by their source ID.
     const name = downloads.tasks?.find(task => task.app_id === id)?.app_name || id;
+    recent.record(id);
     push({ tab, downloads: true, app: row ?? { id, name, description: '', source: 'unknown' } });
   }
   return (
-    <IconRevision value={startup.catalogRevision}><Installs value={installs}><Account value={account}>
+    <IconRevision value={startup.catalogRevision}><Platform value={capabilities}><Installs value={installs}><Account value={account}>
       <div className="app-window">
         <InstallNotices accountOpen={overlay === 'account'} key={appearance.display?.language.value} />
         <header className="brand-bar" inert={modal}>
@@ -229,7 +250,7 @@ export function App() {
           </button>}
         </header>
         <main aria-label={t('首页', 'Home')} inert={!!overlay} hidden={subpage || tab !== 'home'}>
-          {tab === 'home' && <HomePage startup={startup} open={open} discover={() => navigate('discover')} />}
+          {tab === 'home' && <HomePage startup={startup} recent={recent} open={open} discover={() => navigate('discover')} />}
         </main>
         {discovered && (
           <DiscoverPage ref={readDiscover} initial={route.suspendedSearch ?? route.discover} platform={capabilities?.platform} account={epoch}
@@ -283,7 +304,7 @@ export function App() {
           </main>
         )}
         {(app || device) && (
-          <main ref={detail} inert={!!overlay} tabIndex={-1}
+          <main key={app?.id ?? 'device'} ref={detail} inert={!!overlay} tabIndex={-1}
             aria-label={app?.name || t('设备信息', 'Device info')} className="subpage">
             {renderSubpage()}
           </main>
@@ -317,6 +338,6 @@ export function App() {
           </Dialog>
         )}
       </div>
-    </Account></Installs></IconRevision>
+    </Account></Installs></Platform></IconRevision>
   );
 }

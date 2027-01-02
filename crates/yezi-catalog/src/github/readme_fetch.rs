@@ -1,7 +1,8 @@
 use super::readme_parse::{select_readme_candidates, ContentsEntry, GitTreeResponse};
 use crate::github::{CatalogService, GITHUB_API_BASE};
 use crate::models::ReadmeVariant;
-use reqwest::header::{HeaderValue, ACCEPT};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
+use yezi_model::FetchErrorKind;
 
 /// GitHub 对默认分支最新提交的引用，列目录和取正文都不必先查分支名。
 const DEFAULT_BRANCH_REF: &str = "HEAD";
@@ -24,6 +25,14 @@ impl DownloadedReadme {
     fn is_blob(&self, sha: &str) -> bool {
         !sha.is_empty() && self.etag.trim_start_matches("W/").trim_matches('"') == sha
     }
+}
+
+/// 一次正文读取。`failure` 表示目录或某个语言的正文没有读到，`variants` 可能不完整。
+/// 两者都为空才说明仓库没有 README。
+#[derive(Debug, Clone, Default)]
+pub struct ReadmeFetch {
+    pub variants: Vec<ReadmeVariant>,
+    pub failure: Option<FetchErrorKind>,
 }
 
 /// README 变体复用缓存：根目录列表按 `owner/repo` 缓存，TTL 与详情缓存挡位一致。
@@ -75,6 +84,23 @@ async fn readme_api_get(
         success_body(resp)
     })
     .await
+}
+
+fn transport_failure(error: &yezi_net::executor::HttpError) -> FetchErrorKind {
+    use yezi_net::executor::HttpError;
+    match error {
+        e if e.is_timeout() => FetchErrorKind::Timeout,
+        HttpError::Transport(_) | HttpError::Client(_) => FetchErrorKind::Network,
+        _ => FetchErrorKind::Unavailable,
+    }
+}
+
+fn status_failure(status: u16, headers: &HeaderMap) -> FetchErrorKind {
+    if crate::github::http::quota_refused(status, headers) {
+        FetchErrorKind::RateLimited
+    } else {
+        FetchErrorKind::Unavailable
+    }
 }
 
 /// 有界写入：表满且为新键时先清过期条目，仍满则驱逐写入时间最早的一条。
@@ -354,7 +380,7 @@ impl ReadmeMemo {
 }
 
 /// 列默认分支的根目录文件：`contents?ref=HEAD` 成功即返（含空目录）；失败回退
-/// 非递归 `git/trees/HEAD`，两路均施加响应体积上限。两路皆失败返回 `None`。
+/// 非递归 `git/trees/HEAD`，两路均施加响应体积上限。两路皆失败时返回首个原因。
 async fn list_root_files(
     client: &reqwest::Client,
     headers: &reqwest::header::HeaderMap,
@@ -362,7 +388,7 @@ async fn list_root_files(
     repo: &str,
     api_base: Option<&str>,
     api_timeout: std::time::Duration,
-) -> Option<Vec<RootFile>> {
+) -> Result<Vec<RootFile>, FetchErrorKind> {
     let canonical_contents = format!(
         "{GITHUB_API_BASE}/repos/{}/{}/contents?ref={DEFAULT_BRANCH_REF}",
         urlencoding::encode(owner),
@@ -389,23 +415,21 @@ async fn list_root_files(
     )
     .await;
     // A successful listing with an unreadable body is not a missing endpoint.
-    if contents.is_err() && got_success {
-        return None;
-    }
-    if let Ok(resp) = contents {
-        if resp.status().is_success() {
-            if let Ok(entries) = resp.json::<Vec<ContentsEntry>>() {
-                return Some(
-                    entries
-                        .into_iter()
-                        .filter(|e| e.entry_type.as_deref() != Some("dir"))
-                        .filter_map(|e| root_file(e.path.or(e.name), e.sha))
-                        .collect(),
-                );
-            }
-            return Some(Vec::new());
+    let failure = match contents {
+        Err(error) if got_success => return Err(transport_failure(&error)),
+        Err(error) => transport_failure(&error),
+        Ok(resp) if resp.status().is_success() => {
+            let Ok(entries) = resp.json::<Vec<ContentsEntry>>() else {
+                return Ok(Vec::new());
+            };
+            return Ok(entries
+                .into_iter()
+                .filter(|e| e.entry_type.as_deref() != Some("dir"))
+                .filter_map(|e| root_file(e.path.or(e.name), e.sha))
+                .collect());
         }
-    }
+        Ok(resp) => status_failure(resp.status().as_u16(), resp.headers()),
+    };
 
     // 回退：非递归 git trees 直接列根目录，逐段 percent-encoding 并限制响应体积。
     let canonical_tree = format!(
@@ -422,20 +446,18 @@ async fn list_root_files(
         &format!("op=readme-trees owner={owner} repo={repo}"),
     )
     .await
-    .ok()?;
+    .map_err(|_| failure)?;
     if !resp.status().is_success() {
-        return None;
+        return Err(failure);
     }
-    match resp.json::<GitTreeResponse>() {
-        Ok(tree) => Some(
-            tree.tree
-                .into_iter()
-                .filter(|n| n.node_type.as_deref() == Some("blob"))
-                .filter_map(|n| root_file(n.path, n.sha))
-                .collect(),
-        ),
-        Err(_) => Some(Vec::new()),
-    }
+    Ok(resp
+        .json::<GitTreeResponse>()
+        .map(|tree| tree.tree)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|n| n.node_type.as_deref() == Some("blob"))
+        .filter_map(|n| root_file(n.path, n.sha))
+        .collect())
 }
 
 fn root_file(path: Option<String>, sha: Option<String>) -> Option<RootFile> {
@@ -447,7 +469,7 @@ fn root_file(path: Option<String>, sha: Option<String>) -> Option<RootFile> {
 }
 
 /// 取单个 README 文本：`contents/{path}?ref=HEAD` + raw Accept（与 `detail_fetch` 一致），
-/// 失败再试 `raw.githubusercontent.com`。测试覆写 `api_base` 时跳过直连回退。
+/// 失败再试 `raw.githubusercontent.com`。正文为空时返回 `None`。测试覆写 `api_base` 时跳过直连回退。
 async fn fetch_readme_text(
     client: &reqwest::Client,
     headers: &reqwest::header::HeaderMap,
@@ -456,7 +478,7 @@ async fn fetch_readme_text(
     path: &str,
     api_base: Option<&str>,
     api_timeout: std::time::Duration,
-) -> Option<String> {
+) -> Result<Option<String>, FetchErrorKind> {
     let canonical = format!(
         "{GITHUB_API_BASE}/repos/{}/{}/contents/{}?ref={DEFAULT_BRANCH_REF}",
         urlencoding::encode(owner),
@@ -471,7 +493,8 @@ async fn fetch_readme_text(
         HeaderValue::from_static("application/vnd.github.v3.raw"),
     );
     use yezi_net::executor::{send, success_body, MAX_TEXT_BYTES};
-    if let Ok(resp) = readme_api_get(
+    let mut failure = None;
+    match readme_api_get(
         client.get(&url),
         &raw_headers,
         api_timeout,
@@ -480,17 +503,19 @@ async fn fetch_readme_text(
     )
     .await
     {
-        if resp.status().is_success() {
+        Ok(resp) if resp.status().is_success() => {
             let text = resp.text();
             if !text.trim().is_empty() {
-                return Some(text);
+                return Ok(Some(text));
             }
         }
+        Ok(resp) => failure = Some(status_failure(resp.status().as_u16(), resp.headers())),
+        Err(error) => failure = Some(transport_failure(&error)),
     }
 
     // 测试模式（api_base 覆写）不打真实 raw 域，避免单测外网依赖。
     if api_base.is_some_and(|b| !b.trim().is_empty()) {
-        return None;
+        return failure.map_or(Ok(None), Err);
     }
     let raw_url = format!(
         "https://raw.githubusercontent.com/{}/{}/{DEFAULT_BRANCH_REF}/{}",
@@ -502,21 +527,23 @@ async fn fetch_readme_text(
         reqwest::header::USER_AGENT,
         crate::forge::http::USER_AGENT_VALUE,
     );
-    let resp = send(req, api_timeout, MAX_TEXT_BYTES, success_body)
+    let text = send(req, api_timeout, MAX_TEXT_BYTES, success_body)
         .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
+        .ok()
+        .filter(|resp| resp.status().is_success())
+        .map(|resp| resp.text())
+        .filter(|text| !text.trim().is_empty());
+    match (text, failure) {
+        (None, Some(failure)) => Err(failure),
+        (text, _) => Ok(text),
     }
-    let text = resp.text();
-    (!text.trim().is_empty()).then_some(text)
 }
 
 impl CatalogService {
     /// README 多语言变体：解析 `app_id` → 列默认分支根目录 → 取文本 → 清洗，
     /// 固定返回去重后最多 2 项（`zh-CN` 在前，`en-US` 在后），空 markdown 剔除。
     /// 与 `downloaded` 内容相同的文件直接复用其原文，不再下载。
-    /// 列目录失败 / 无命中时返回空数组（不断言错误，前端按空态展示）。
+    /// 列目录失败或某个正文没读到时，在 `failure` 中给出原因。
     pub(crate) async fn fetch_readme_variants(
         &self,
         app_id: &str,
@@ -524,7 +551,7 @@ impl CatalogService {
         api_base: Option<&str>,
         ttl_secs: Option<i64>,
         downloaded: impl std::future::Future<Output = Result<Option<DownloadedReadme>, String>>,
-    ) -> Result<Vec<ReadmeVariant>, String> {
+    ) -> Result<ReadmeFetch, String> {
         struct ReadmeText;
         let credential = crate::request_scope::CredentialKey::current(token);
         let id = crate::forge::canonical_app_id(app_id).unwrap_or_else(|| app_id.trim().to_owned());
@@ -539,7 +566,7 @@ impl CatalogService {
             let table = self
                 .context
                 .flights
-                .get::<ReadmeText, _, Result<Vec<ReadmeVariant>, String>>();
+                .get::<ReadmeText, _, Result<ReadmeFetch, String>>();
             let result = table
                 .run(key, || {
                     self.fetch_readme_variants_once(&id, token, api_base, ttl_secs, downloaded)
@@ -560,7 +587,7 @@ impl CatalogService {
         api_base: Option<&str>,
         ttl_secs: Option<i64>,
         downloaded: impl std::future::Future<Output = Result<Option<DownloadedReadme>, String>>,
-    ) -> Result<Vec<ReadmeVariant>, String> {
+    ) -> Result<ReadmeFetch, String> {
         // canonical 归一 + 目录外坐标合成（external_synth），未知标识直接拒绝。
         let coords = self.get_repo_coordinates(app_id)?;
         let (owner, repo) = (coords.owner, coords.repo);
@@ -584,11 +611,18 @@ impl CatalogService {
         let files = match memo.cached_root_files(&owner, &repo, list_ttl) {
             Some(cached) => cached,
             None => {
-                let Some(files) =
-                    list_root_files(&client, &headers, &owner, &repo, api_base, api_timeout).await
-                else {
-                    return Ok(Vec::new());
-                };
+                let files =
+                    match list_root_files(&client, &headers, &owner, &repo, api_base, api_timeout)
+                        .await
+                    {
+                        Ok(files) => files,
+                        Err(failure) => {
+                            return Ok(ReadmeFetch {
+                                variants: Vec::new(),
+                                failure: Some(failure),
+                            })
+                        }
+                    };
                 if memo.current_readme_epoch(&clean_key) == start_epoch {
                     memo.store_root_files(&owner, &repo, &files, list_ttl);
                 }
@@ -597,7 +631,7 @@ impl CatalogService {
         };
         let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
 
-        // 各语言正文并发获取：超时仍走 api_timeout，不硬编码；失败静默跳过。
+        // 各语言正文并发获取：超时仍走 api_timeout，不硬编码；失败只缺这一种语言。
         let downloaded = downloaded.await?;
         let texts = select_readme_candidates(&paths)
             .into_iter()
@@ -610,7 +644,7 @@ impl CatalogService {
                 });
                 async move {
                     let raw = match reusable {
-                        Some(readme) => Some(readme.text.clone()),
+                        Some(readme) => Ok(Some(readme.text.clone())),
                         None => {
                             fetch_readme_text(
                                 client,
@@ -628,17 +662,22 @@ impl CatalogService {
                 }
             });
         let raws = futures_util::future::join_all(texts).await;
-        let mut out = Vec::with_capacity(raws.len());
-        for (lang, path, raw_opt) in raws {
-            let Some(raw) = raw_opt else {
-                continue;
+        let mut out = ReadmeFetch::default();
+        for (lang, path, raw) in raws {
+            let raw = match raw {
+                Ok(Some(raw)) => raw,
+                Ok(None) => continue,
+                Err(failure) => {
+                    out.failure.get_or_insert(failure);
+                    continue;
+                }
             };
             // 与 detail_fetch 一致：保留 README 原文并重写图片链接。
             let markdown = Self::rewrite_readme_images(&raw, &owner, &repo);
             if markdown.trim().is_empty() {
                 continue;
             }
-            out.push(ReadmeVariant {
+            out.variants.push(ReadmeVariant {
                 lang,
                 path,
                 markdown,
@@ -715,7 +754,8 @@ mod tests {
         let variants = svc
             .fetch_readme_variants("o/r", None, Some(&srv.base), None, async { Ok(None) })
             .await
-            .expect("mock fetch must succeed");
+            .expect("mock fetch must succeed")
+            .variants;
         assert_eq!(variants.len(), 2);
         assert_eq!(variants[0].lang, "zh-CN");
         assert_eq!(variants[0].path, "README.zh-CN.md");
@@ -759,7 +799,8 @@ mod tests {
         let variants = svc
             .fetch_readme_variants("o/jb", None, Some(&srv.base), None, async { Ok(None) })
             .await
-            .expect("mock fetch must succeed");
+            .expect("mock fetch must succeed")
+            .variants;
         assert_eq!(variants.len(), 1);
         assert!(variants[0].markdown.contains("<p align=\"center\">"));
         assert!(variants[0]
@@ -817,10 +858,51 @@ mod tests {
         let variants = svc
             .fetch_readme_variants("o/r2", None, Some(&srv.base), None, async { Ok(None) })
             .await
-            .expect("trees fallback must succeed");
+            .expect("trees fallback must succeed")
+            .variants;
         assert_eq!(variants.len(), 2);
         assert_eq!(variants[0].lang, "zh-CN");
         assert!(!variants.iter().any(|v| v.path.contains('/')));
+    }
+
+    #[tokio::test]
+    async fn unread_variant_is_reported_beside_the_one_that_arrived() {
+        use crate::test_support::{serve, Reply};
+        let server = serve(|raw| {
+            if raw.starts_with("GET /repos/o/r/contents?") {
+                return Reply::ok(
+                    serde_json::json!([
+                        {"name": "README.md", "path": "README.md", "type": "file"},
+                        {"name": "README.zh-CN.md", "path": "README.zh-CN.md", "type": "file"}
+                    ])
+                    .to_string(),
+                );
+            }
+            if raw.starts_with("GET /repos/o/r/contents/README.md") {
+                return Reply::ok("# Hello");
+            }
+            if raw.starts_with("GET /repos/o/empty/contents?") {
+                return Reply::ok("[]");
+            }
+            Reply::status("503 Service Unavailable")
+        })
+        .await;
+        let svc = crate::github::CatalogService::with_items(Vec::new());
+        let read = |id: &'static str| {
+            let (svc, base) = (&svc, server.base.as_str());
+            async move {
+                svc.fetch_readme_variants(id, None, Some(base), None, async { Ok(None) })
+                    .await
+                    .unwrap()
+            }
+        };
+        let partial = read("o/r").await;
+        assert_eq!(partial.variants.len(), 1);
+        assert_eq!(partial.failure, Some(super::FetchErrorKind::Unavailable));
+        let none = read("o/empty").await;
+        assert!(none.variants.is_empty() && none.failure.is_none());
+        let down = read("o/down").await;
+        assert_eq!(down.failure, Some(super::FetchErrorKind::Unavailable));
     }
 
     #[tokio::test]
@@ -840,7 +922,7 @@ mod tests {
             std::time::Duration::from_secs(5),
         )
         .await;
-        assert!(res.is_none(), "oversized root listing must be rejected");
+        assert!(res.is_err(), "oversized root listing must be rejected");
     }
 
     #[test]

@@ -8,8 +8,10 @@ pub(crate) mod appearance;
 pub(crate) mod browse;
 pub(crate) mod discover;
 pub(crate) mod downloads;
+pub(crate) mod exports;
 pub(crate) mod installs;
 pub(crate) mod network;
+pub(crate) mod project;
 pub(crate) mod sources;
 use sources::SyncReport;
 

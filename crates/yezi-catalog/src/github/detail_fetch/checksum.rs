@@ -192,6 +192,7 @@ fn checksum_line<'a>(line: &'a str, inferred_target: Option<&str>) -> Option<(St
 
 mod apk;
 pub(super) use apk::fetch_apk_checksums;
+pub use apk::file_checksum;
 
 /// 流式拉取单个校验清单，硬上限 `MAX_CHECKSUM_BYTES`（1 MiB）与整段超时约束。
 async fn fetch_single_checksum_manifest(

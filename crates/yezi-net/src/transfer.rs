@@ -286,6 +286,20 @@ pub async fn download_private(
     cancel: watch::Receiver<bool>,
     progress: impl FnMut(u64, u64, u64),
 ) -> Result<(u64, String), PrivateError> {
+    if asset.size_bytes == 0 {
+        return Err(PrivateError::Network);
+    }
+    download_for_export(asset, mirrors, temporary, cancel, progress).await
+}
+
+/// 供用户自行保存的文件。部分托管源不给出大小，此时不核对长度，由调用方标为未校验。
+pub async fn download_for_export(
+    asset: &ReleaseAsset,
+    mirrors: &Mutex<MirrorManager>,
+    temporary: &Path,
+    cancel: watch::Receiver<bool>,
+    progress: impl FnMut(u64, u64, u64),
+) -> Result<(u64, String), PrivateError> {
     if !asset.download_url.starts_with("https://") {
         return Err(PrivateError::Network);
     }
@@ -315,6 +329,7 @@ async fn receive_private(
             .network
             .chunk_timeout_seconds,
     );
+    let expected_size = (asset.size_bytes > 0).then_some(asset.size_bytes);
     let response = request(client, url, idle, Some(&mut cancel))
         .await
         .map_err(|e| match e {
@@ -322,10 +337,9 @@ async fn receive_private(
             RequestError::Failed(_) => PrivateError::Network,
         })?;
     if response.status() != reqwest::StatusCode::OK
-        || asset.size_bytes == 0
-        || response
-            .content_length()
-            .is_some_and(|len| len != asset.size_bytes)
+        || expected_size
+            .zip(response.content_length())
+            .is_some_and(|(size, len)| size != len)
     {
         return Err(PrivateError::Network);
     }
@@ -343,7 +357,7 @@ async fn receive_private(
         response,
         tokio::fs::File::from_std(file),
         asset.sha256.as_deref(),
-        Some(asset.size_bytes),
+        expected_size,
         idle,
         Some(&mut cancel),
         progress,

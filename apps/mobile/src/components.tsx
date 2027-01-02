@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useId, useRef, useState, type Rea
 import { CircleAlert, LoaderCircle, Package, WifiOff, X } from 'lucide-react';
 import { ModalShell } from '../../tauri/src/components/ModalShell';
 import { getInitials } from '../../tauri/src/components/appInitials';
-import { catalog } from './catalog';
+import { chooseIcon, deferIcon, onlineIcon, storedIcon, useChosenIcon } from './icons';
 import type { CatalogRow } from './commands';
 import { t, shared, description } from './i18n';
 
@@ -14,13 +14,16 @@ export function Loading({ children }: { children: ReactNode }) {
   </p>;
 }
 
-export function Notice({ children, retry, offline }: {
+export function Notice({ children, retry, offline, subject }: {
   children: ReactNode; retry?: () => void; offline?: boolean;
+  /** Names what is retried where a page can show several of these. */
+  subject?: string;
 }) {
   const Icon = offline ? WifiOff : CircleAlert;
   return <div className="notice" role={offline ? 'status' : 'alert'}>
     <Icon aria-hidden="true" /><p>{children}</p>
-    {retry && <button className="btn-fluent btn-fill" onClick={retry}>{shared('categories', 'retry')}</button>}
+    {retry && <button className="btn-fluent btn-fill" onClick={retry}
+      aria-label={subject && `${shared('categories', 'retry')} ${subject}`}>{shared('categories', 'retry')}</button>}
   </div>;
 }
 
@@ -41,50 +44,28 @@ export function Dialog({ title, children, footer }: { title: string; children: R
 // Catalog invalidations can change an icon without changing the application ID.
 export const IconRevision = createContext(0);
 
-// The banner and a visible row may request the same icon in the same frame.
-const pending = new Map<string, Promise<string | null>>();
-const retryAfter = new Map<string, number>();
-const ICON_BACKOFF_MS = 30_000;
-const MAX_FAILURES = 256;
-
-function deferIcon(id: string) {
-  retryAfter.delete(id);
-  retryAfter.set(id, Date.now() + ICON_BACKOFF_MS);
-  if (retryAfter.size > MAX_FAILURES) retryAfter.delete(retryAfter.keys().next().value!);
-}
-
-function loadIcon(id: string, source: string, online: boolean) {
-  const key = online + source;
-  const existing = pending.get(key);
-  if (existing) return existing;
-  if (online && (retryAfter.get(source) ?? 0) > Date.now()) return;
-  const request = catalog.icon(id, online).catch(() => null).then(url => {
-    if (url?.startsWith('data:image/')) {
-      if (online) retryAfter.delete(source);
-      return url;
-    }
-    if (online) deferIcon(source);
-    return null;
-  }).finally(() => pending.delete(key));
-  pending.set(key, request);
-  return request;
-}
-
 export function AppIcon({ app, online, size = 'md' }: {
   app: CatalogRow; online: boolean; size?: 'sm' | 'md' | 'lg' | 'hero';
 }) {
   const frame = useRef<HTMLSpanElement>(null);
-  const source = useContext(IconRevision) + ':' + app.source + ':' + app.id;
+  const revision = useContext(IconRevision);
+  const source = revision + ':' + app.source + ':' + app.id;
+  const chosen = useChosenIcon(revision + ':' + app.id);
   const [image, setImage] = useState<{ source: string; url: string; online: boolean }>();
-  const icon = image?.source === source ? image : null;
+  const icon = chosen !== undefined ? chosen && { source, url: chosen, online: false }
+    : image?.source === source ? image : null;
   useEffect(() => {
     if (!frame.current || !window.IntersectionObserver) return;
     let current = true;
     const observer = new IntersectionObserver(entries => {
       if (!current || !entries.some(entry => entry.isIntersecting)) return;
       observer.disconnect();
-      loadIcon(app.id, source, online)?.then(url => {
-        if (current && url) setImage({ source, url, online });
+      // The stored picture shows at once. A checked one replaces it, and a failed check does not.
+      storedIcon(source, app.id).then(url => {
+        if (current && url) setImage(shown => shown?.source === source ? shown : { source, url, online: false });
+      });
+      if (online) onlineIcon(source, app.id)?.then(url => {
+        if (current && url) setImage({ source, url, online: true });
       });
     });
     observer.observe(frame.current);
@@ -95,6 +76,7 @@ export function AppIcon({ app, online, size = 'md' }: {
     <span className={'app-icon-frame size-' + size} ref={frame} aria-hidden="true">
       {icon
         ? <img className="app-icon-image" src={icon.url} alt="" onError={() => {
+            if (chosen) return chooseIcon(revision + ':' + app.id, null);
             if (icon.online) deferIcon(icon.source);
             setImage(undefined);
           }} />
@@ -115,7 +97,7 @@ const FORGES: Record<string, string> = {
   github: 'GitHub', gitlab: 'GitLab', codeberg: 'Codeberg', gitea: 'Gitea',
 };
 
-export function forgeName(app: CatalogRow) {
+export function forgeName(app: { forge?: string }) {
   return FORGES[app.forge ?? 'github'] ?? app.forge!;
 }
 

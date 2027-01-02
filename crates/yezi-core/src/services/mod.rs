@@ -19,6 +19,7 @@ pub mod catalog_sync;
 #[cfg(yezi_desktop)]
 pub(crate) mod client_update;
 pub mod facades;
+pub(crate) mod file_export;
 pub mod forge;
 pub mod history;
 #[cfg(yezi_desktop)]
@@ -63,6 +64,7 @@ pub use catalog_feed::*;
 pub use catalog_search::*;
 pub use catalog_sync::*;
 pub use facades::*;
+pub use file_export::{ExportFile, ExportSnapshot, SaveReceipt, StartExport};
 pub use forge::*;
 pub use history::*;
 #[cfg(yezi_desktop)]

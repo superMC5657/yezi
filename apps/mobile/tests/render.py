@@ -1,4 +1,4 @@
-"""Render offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk, --downloads, --installs, --updates, --discovery or --settings. Use --settings-09 for the 09 baseline."""
+"""Render offline. Pass DEMO_OUT_DIR, a screenshot directory and optionally --apk, --downloads, --installs, --updates, --discovery, --detail or --settings. Use --settings-09 for the 09 baseline."""
 import json
 import os
 import re
@@ -20,6 +20,7 @@ DOWNLOADS = "--downloads" in sys.argv[3:]
 INSTALLS = "--installs" in sys.argv[3:]
 UPDATES = "--updates" in sys.argv[3:]
 DISCOVERY = "--discovery" in sys.argv[3:]
+DETAIL = "--detail" in sys.argv[3:]
 SETTINGS_09 = "--settings-09" in sys.argv[3:]
 SETTINGS = "--settings" in sys.argv[3:] or SETTINGS_09
 
@@ -60,6 +61,9 @@ def desktop(browser, theme):
         page.locator(".app-card .app-name").first.click()
         page.get_by_title("查看全部构建资产").click()
         page.locator(".asset-list-scroll").wait_for()
+    if DETAIL:
+        page.locator(".app-card .app-name").first.click()
+        page.locator(".readme-markdown-body").wait_for()
     if DOWNLOADS:
         page.locator(".asset-list-scroll").get_by_text("选用", exact=True).first.click()
         page.get_by_role("button", name="下载", exact=True).click()
@@ -139,7 +143,8 @@ def mobile(browser):
                 return { apps, generation: ++generation, appearance: structuredClone(appearance), capabilities: {
                   platform:'android', device:true, apk_download:true, query:enabled, uninstall:enabled,
                   install:enabled ? support.global_install_permission ? 'global' : 'source' : 'unsupported',
-                  system_theme:true, system_proxy:true, documents:true
+                  system_theme:true, system_proxy:true, documents:true,
+                  export_files:true, open_links:true, clipboard:true, ...window.platform
                 } };
               case 'mobile_account': return { generation:1, attempt:0, status:'anonymous', user:null,
                 client_id:'', flow:'idle', user_code:null, verification_uri:null, retry_ms:null, failures:0 };
@@ -210,6 +215,22 @@ def mobile(browser):
               case 'trend_cards': return window.discovery.cards(args);
               case 'app_platforms': return window.discovery.platforms(args);
               case 'catalog_icon': return null;
+              case 'confirmed_icons': return args.appIds.map(() => null);
+              case 'recent_views': {
+                let rows = JSON.parse(sessionStorage.getItem('recent')) || [];
+                if (args?.change === 'clear') rows = [];
+                else if (args?.change) rows = [args.change.open, ...rows.filter(id => id !== args.change.open)];
+                sessionStorage.setItem('recent', JSON.stringify(rows));
+                return rows.map(id => apps.find(app => app.id === id)).filter(Boolean);
+              }
+              case 'similar_apps': return window.project?.similar(args) ?? {target_id: args.appId, items: []};
+              case 'readme_page': return window.project?.readme(args) ?? {app_id: args.appId, owner: '', repo: '', host: 'github.com',
+                variants: [], cached_at: null, failure: null, unchecked: false};
+              case 'readme_image': return window.project.image(args.url);
+              case 'icon_source': return window.project.icon(args);
+              case 'hand_off': window.handed = [...window.handed ?? [], args.item]; return !window.refused;
+              case 'file_exports': return window.project?.exports ?? {revision: 0, tasks: []};
+              case 'start_file_export': case 'cancel_file_export': case 'save_file_export': return window.project.export(name, args.request);
               case 'apk_downloads': return downloads;
               case 'apk_installs': return installs;
               case 'preview_apk_install': {
@@ -272,7 +293,7 @@ def mobile(browser):
                   window.readOffline = true;
                 }
                 return { app_id: args.appId, release_repo: window.repo || args.appId, description: '',
-                  version: window.version || 'v0.0.0-fixture', released_at: '2026-03-01', changelog: enabled ? '隔离测试包' : '固定样本 · 局域网文件传输',
+                  version: window.version || 'v0.0.0-fixture', released_at: '2026-03-01', ...window.project?.detail(args.appId), changelog: window.project ? '### 新增\\n\\n- 批量发送文件夹\\n- **修复** 大文件传输中断\\n\\n完整记录见[发布页](https://example.org/releases)' : enabled ? '隔离测试包' : '固定样本 · 局域网文件传输',
                   status: 'available', has_apk: !!window.apk, apk: window.apk, is_stale: false, cached_at: 1 };
               case 'device_info':
                 return location.search === '?unknown' ? null :
@@ -344,8 +365,10 @@ def mobile(browser):
         assert not errors, errors
         page.close()
         return
-    if APK or DOWNLOADS or INSTALLS or UPDATES or DISCOVERY:
-        if DISCOVERY:
+    if APK or DOWNLOADS or INSTALLS or UPDATES or DISCOVERY or DETAIL:
+        if DETAIL:
+            detail_scenarios(page, wait, tap, capture)
+        elif DISCOVERY:
             discovery_scenarios(page, wait, tap, capture)
         elif UPDATES:
             update_scenarios(page, wait, tap, capture)
@@ -436,6 +459,7 @@ def mobile(browser):
     wait("支持的 ABI")
     page.go_back()
     expect(search).to_have_value("zzz-no-match")
+    page.evaluate("sessionStorage.removeItem('recent')")
     page.goto("https://mobile.test/?unknown")
     tap("设备")
     wait("无法读取设备信息")
@@ -505,6 +529,234 @@ def discovery_fixture(page):
         },
       };
     }""")
+
+
+def detail_fixture(page):
+    """The repository text, files and pictures are made up. The project rows come from the bundled catalog."""
+    page.evaluate(r"""() => {
+      const readme = `# LocalSend 说明
+
+![CI](https://img.shields.io/badge/ci-passing-green.svg) ![license](https://img.shields.io/badge/license-MIT-blue.svg)
+
+在局域网内互传文件，[跳到安装](#安装)，也可阅读[贡献指南](docs/CONTRIBUTING.md)。
+
+> [!TIP]
+> 两台设备需要连接同一个网络。
+
+![主界面截图](https://pics.example/main.png)
+![设置页截图](https://pics.example/settings.png)
+![缺失的截图](https://pics.example/missing.png)
+
+## 支持的系统与架构
+
+| 系统 | 最低版本 | 架构 | 发布渠道 | 说明 |
+| --- | --- | --- | --- | --- |
+| Android | 7.0 | arm64-v8a, armeabi-v7a, x86_64 | GitHub Releases, F-Droid | 分包与通用包 |
+| Windows | 10 | x64, arm64 | winget, scoop | 便携包和安装包 |
+
+## 安装
+
+\`\`\`powershell
+winget install --id LocalSend.LocalSend --source winget --accept-package-agreements --accept-source-agreements --scope user
+\`\`\`
+
+- [x] 文件夹
+- [ ] 剪贴板同步
+
+### 常见问题
+
+1. 找不到设备时检查防火墙。
+2. 传输中断后可以继续。
+`;
+      const picture = (label, w, h) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="#3f7f6b"/><circle cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 4}" fill="#cfe6dd"/><text x="50%" y="50%" text-anchor="middle" font-size="${Math.round(h / 12)}" fill="#14352b">${label}</text></svg>`);
+      const long = 'LocalSend-1.17.0-android-with-an-extraordinarily-long-build-identifier-20260301';
+      const file = (name, size, platform, arch, kind, digest) => ({key: 'key-' + name, name, size, platform, arch, kind, digest});
+      const files = [
+        file(long + '-arm64v8.apk', 21180416, 'android', 'arm64', 'apk', 'published'),
+        file(long + '-armeabi-v7a.apk', 19180416, 'android', 'arm', 'apk', 'published'),
+        file(long + '.apks', 64180416, 'android', null, 'archive', 'manifest'),
+        file('LocalSend-1.17.0.ipa', null, 'ios', null, 'archive', 'absent'),
+        file('LocalSend-1.17.0-windows-x86-64.exe', 16180416, 'windows', 'x64', 'installer', 'published'),
+        file('LocalSend-1.17.0-linux-x86-64.AppImage', 33180416, 'linux', 'x64', 'archive', 'conflict'),
+        file('source-notes.zip', 180416, null, null, 'archive', 'absent'),
+      ];
+      const facts = app => ({name: app.name, owner: app.id.split('/')[0], repo: app.id.split('/')[1], forge: 'github', forge_host: 'github.com',
+        homepage: 'https://localsend.org/', license: 'Apache-2.0', stars: 68240, forks: 3590, category: app.category, verified: true,
+        cataloged: true, source: 'remote', alternatives: ['AirDrop'], platforms: ['windows', 'macos', 'linux', 'android', 'ios']});
+      const text = (id, failure = null) => ({app_id: id, owner: id.split('/')[0], repo: id.split('/')[1], host: 'github.com',
+        cached_at: failure ? 1790000000 : null, failure, unchecked: false, variants: [
+          {lang: 'zh-CN', path: 'README_zh.md', markdown: readme}, {lang: 'en-US', path: 'README.md', markdown: '# LocalSend guide\n\nShare files nearby.\n\n## Install\n\nUse a package.'}]});
+      window.apk = {revision: 'r', abis: ['arm64-v8a', 'armeabi-v7a'], system_version: '16', package_name: 'org.localsend.localsend_app',
+        package_source: 'official', incomplete: false, recommended: 'apk-64',
+        candidates: [{key: 'apk-64', name: files[0].name, abi: 'arm64-v8a'}, {key: 'apk-32', name: files[1].name, abi: 'armeabi-v7a'}],
+        excluded: [{name: files[2].name, abi: null, reason: 'split'}, ...files.slice(3).map(({name}) => ({name, abi: null, reason: 'not_apk'}))]};
+      window.project = {
+        facts: {}, failure: null, exports: {revision: 0, tasks: []},
+        similar: ({appId}) => ({target_id: appId, items: appId === apps[0].id ? apps.slice(1, 4).map((app, i) => ({...app,
+          reasons: [[{kind: 'keywords', tokens: ['文件传输', '局域网']}], [{kind: 'owner', owner: 'x'}], [{kind: 'category', category: 'network'}]][i]})) : []}),
+        readme: ({appId}) => text(appId, project.failure),
+        image: url => url.includes('missing') ? null : url.includes('badge') ? picture('badge', 90, 20)
+          : url.includes('settings') ? picture('设置页', 480, 900) : picture('主界面', 1200, 700),
+        icon: ({appId, next}) => ({app_id: appId, image: null, source: 'docs', level: next ? 5 : 4, total: 5, can_cycle: true}),
+        detail: id => ({version: 'v1.17.0',
+          project: {...facts(apps.find(app => app.id === id)), ...project.facts},
+          files: {page: 'https://github.com/' + id + '/releases', revision: 'r', incomplete: !!project.partial, files}}),
+        export(name, request) {
+          const old = project.exports.tasks[0];
+          const source = files.find(item => item.key === (request.fileKey ?? old.file_key));
+          const task = name === 'start_file_export' ? {attempt_id: request.attemptId, app_id: request.appId, file_key: source.key, file_name: source.name,
+            release_repo: request.appId, version: 'v1.17.0', status: 'downloading', received: 9180416, total: source.size, sha256: null, digest: 'pending', reason: null}
+            : {...old, ...name === 'cancel_file_export' ? {status: 'cancelled'} : {status: 'ready', reason: 'target_unwritable'}};
+          return project.set(task);
+        },
+        set(task) {
+          project.exports = {revision: project.exports.revision + 1, tasks: [{...project.exports.tasks[0], ...task}]};
+          window.dispatchEvent(new Event('yezi://exports-changed'));
+          return project.exports;
+        },
+      };
+    }""".replace("apps", "catalog"))
+
+
+def detail_scenarios(page, wait, tap, capture):
+    page.set_default_timeout(5000)
+    detail_fixture(page)
+    main = page.get_by_role("main")
+    dialog = page.get_by_role("dialog")
+    section = lambda text: main.get_by_role("heading", name=text).first.evaluate(
+        "node => node.scrollIntoView({block: 'start'})")
+
+    def size(width, height, scale=None):
+        page.set_viewport_size({"width": width, "height": height})
+        page.evaluate("scale => scale ? document.documentElement.style.setProperty('--font-scale', scale)"
+                      " : document.documentElement.style.removeProperty('--font-scale')", scale)
+
+    def text_fits():
+        # Only code and tables scroll sideways.
+        wide = main.evaluate("""view => [...view.querySelectorAll('.readme-markdown-body *')].filter(node =>
+          !node.closest('pre, table') && node.getBoundingClientRect().right > innerWidth + 1).map(node => node.outerHTML.slice(0, 80))""")
+        assert not wide, wide
+        return main.evaluate("""view => [...view.querySelectorAll('.readme-page pre, .readme-page table')]
+          .map(node => [node.tagName, node.scrollWidth, node.clientWidth])""")
+
+    def states(name):
+        main.evaluate("m => m.scrollTop = 0")
+        capture(f"detail-{name}")
+        for heading, part in (("发布说明", "release"), ("项目信息", "facts"), ("相似开源项目", "similar"), ("README", "readme"), ("安装", "code")):
+            section(heading)
+            capture(f"detail-{part}-{name}")
+
+    tap("查看 LocalSend 详情")
+    wait("LocalSend 说明")
+    wait("部分图片未能加载")
+    boxes = text_fits()
+    assert all(inner > outer for _, inner, outer in boxes) and len(boxes) == 2, boxes
+    states("light")
+    page.emulate_media(color_scheme="dark")
+    states("dark")
+
+    # Files: folded, unfolded, and one export from start to a place that cannot be written.
+    tap(re.compile("^构建文件"))
+    section("构建文件")
+    capture("files-dark")
+    page.emulate_media(color_scheme="light")
+    capture("files-light")
+    main.get_by_role("button", name=re.compile(r"^仅下载 .+arm64v8\.apk$")).tap()
+    wait("正在下载")
+    capture("files-downloading")
+    page.evaluate("project.set({status: 'ready', received: 21180416, sha256: 'ab'.repeat(32), digest: 'verified'})")
+    wait("已下载，尚未保存")
+    tap("保存到…")
+    wait("所选位置无法写入")
+    capture("files-unwritable")
+    page.evaluate("project.set({status: 'blocked', sha256: 'cd'.repeat(32), digest: 'mismatch', reason: 'digest_mismatch'})")
+    wait("文件已删除")
+    capture("files-mismatch")
+    tap(re.compile("^构建文件"))
+    capture("files-folded")
+
+    # Pictures: open, zoom, switch, close where the reader was.
+    section("README")
+    picture = main.get_by_alt_text("设置页截图")
+    picture.scroll_into_view_if_needed()
+    before = main.evaluate("m => m.scrollTop")
+    picture.tap()
+    dialog.wait_for()
+    capture("image-light")
+    for _ in range(4):
+        dialog.get_by_role("button", name="放大").tap()
+    capture("image-zoomed")
+    dialog.get_by_role("button", name="上一张").tap()
+    expect(dialog.get_by_role("button", name="重置缩放")).to_have_text("100%")
+    dialog.get_by_role("button", name="复制图片").tap()
+    dialog.get_by_role("button", name="已复制").wait_for()
+    assert page.evaluate("atob(handed.at(-1).image).startsWith('\\x89PNG')")
+    page.evaluate("window.refused = true")
+    dialog.get_by_role("button", name="已复制").tap()
+    dialog.get_by_role("button", name="复制失败").wait_for()
+    capture("image-copy-failed")
+    page.go_back()
+    dialog.wait_for(state="hidden")
+    assert abs(main.evaluate("m => m.scrollTop") - before) < 1
+
+    # A refused link and copy stay beside the text.
+    tap("章节导航")
+    capture("outline")
+    main.get_by_role("navigation", name="章节导航").get_by_text("安装", exact=True).tap()
+    main.get_by_role("button", name="复制", exact=True).tap()
+    main.get_by_role("button", name="复制失败").wait_for()
+    main.get_by_text("贡献指南").tap()
+    wait("无法在浏览器中打开")
+    capture("link-refused")
+    page.get_by_role("button", name="关闭通知").tap()
+    page.evaluate("window.refused = false")
+    main.get_by_role("button", name="EN", exact=True).tap()
+    wait("LocalSend guide")
+    capture("readme-en")
+    main.get_by_role("button", name="中文", exact=True).tap()
+    wait("LocalSend 说明")
+
+    # Another project and back to the same place.
+    section("相似开源项目")
+    before = main.evaluate("m => m.scrollTop")
+    main.get_by_role("listitem").filter(has_text="同一作者").get_by_role("button").tap()
+    expect(main.get_by_role("heading", name="相似开源项目")).to_have_count(0)
+    assert main.evaluate("m => m.scrollTop") == 0
+    page.go_back()
+    main.get_by_role("heading", name="相似开源项目").wait_for()
+    page.wait_for_function("top => Math.abs(document.querySelector('main:not([hidden])').scrollTop - top) < 2", arg=before)
+
+    # Narrow with large text, cached text, a local project outside the catalog.
+    page.evaluate("project.failure = 'rate-limited'; project.partial = true;"
+                  "project.facts = {name: 'extraordinarily-long-repository-name-without-breaks', verified: false, source: 'local', cataloged: false}")
+    size(320, 568, "1.4")
+    main.evaluate("m => m.scrollTop = 0")
+    tap("刷新详情")
+    wait("未能更新 README")
+    boxes = text_fits()
+    assert all(inner > outer for _, inner, outer in boxes) and len(boxes) == 2, boxes
+    states("large")
+    tap(re.compile("^构建文件"))
+    section("构建文件")
+    capture("files-large")
+    page.emulate_media(color_scheme="dark")
+    section("README")
+    picture = main.get_by_alt_text("主界面截图")
+    picture.scroll_into_view_if_needed()
+    picture.tap()
+    dialog.wait_for()
+    capture("image-large-dark")
+    page.set_viewport_size({"width": 844, "height": 390})
+    capture("image-landscape")
+    page.go_back()
+    size(390, 844)
+    page.emulate_media(color_scheme="light")
+    page.go_back()
+    wait("继续查看")
+    main.get_by_role("region", name="继续查看").evaluate("node => node.scrollIntoView()")
+    capture("recent")
+    tap("清空浏览记录")
+    expect(main.get_by_text("继续查看")).to_have_count(0)
 
 
 def discovery_scenarios(page, wait, tap, capture):

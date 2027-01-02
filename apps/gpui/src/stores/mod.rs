@@ -21,7 +21,7 @@ mod tests;
 
 pub use app_event::{AppEvent, ToastSpec};
 pub use app_store::{AppCardState, AppStore, EntryChange, EntryWrite};
-pub use catalog_store::{CatalogStore, RecentViewsMask};
+pub use catalog_store::CatalogStore;
 pub use download_store::{
     DownloadStore, DownloadTaskItem, DownloadTaskMeta, DownloadTaskMode, DownloadTaskStatus,
 };
@@ -67,3 +67,4 @@ pub use starred_store::{
     STARRED_L2_MAX_BYTES, STARRED_L2_MAX_PERSISTED_PAGES, STARRED_L2_MAX_PERSISTED_ROWS,
     STARRED_L2_TTL_MS, STARRED_OPTS_PREF_KEY, STARRED_PER_PAGE,
 };
+pub use yezi_core::services::RecentViewsMask;

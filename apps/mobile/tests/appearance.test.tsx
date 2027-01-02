@@ -234,7 +234,7 @@ it.each([installAndroid, browseAndroid, ios])(
       expect(call.mock.calls.filter(([name]) => name === 'mobile_account'))
         .toEqual([['mobile_account', { request: { action: 'read' } }]]);
       expect(call.mock.calls.map(([name]) => name).filter(name =>
-        !['get_startup_snapshot', 'settings_anchor', 'favorite_apps', 'refresh_catalog', 'network_settings', 'catalog_sources', 'mobile_account']
-          .includes(name))).toEqual([]);
+        !['get_startup_snapshot', 'settings_anchor', 'favorite_apps', 'refresh_catalog', 'network_settings', 'catalog_sources', 'mobile_account',
+          'recent_views'].includes(name))).toEqual([]);
     }
   });

@@ -13,7 +13,7 @@ use crate::forge::{
 use crate::github::catalog_service::{CatalogProjection, CatalogVersion};
 use crate::github::http::{BatchStop, EtagGetOutcome};
 use crate::github::metrics::{Sample, Scene};
-use crate::github::readme_fetch::DownloadedReadme;
+use crate::github::readme_fetch::{DownloadedReadme, ReadmeFetch};
 use crate::github::refresh::{RefreshMode, Resource};
 use crate::github::release_fetch::{
     apply_release_cache_effects, decide_shallow_release, extract_release_tag, ShallowError,
@@ -2639,6 +2639,18 @@ pub async fn resolve_readme_variants(
     clean_id: &str,
     force_refresh: bool,
 ) -> crate::AppResult<Vec<crate::models::ReadmeVariant>> {
+    resolve_readme(state, sources, clean_id, force_refresh)
+        .await
+        .map(|fetched| fetched.variants)
+}
+
+/// 同 [`resolve_readme_variants`]，另带正文没有读全的原因。
+pub async fn resolve_readme(
+    state: &dyn CatalogHost,
+    sources: DetailSources<'_>,
+    clean_id: &str,
+    force_refresh: bool,
+) -> crate::AppResult<ReadmeFetch> {
     struct ReadmeProjection;
     let auth = RequestCredential::github(state)?;
     let scope = auth.key();
@@ -2646,7 +2658,7 @@ pub async fn resolve_readme_variants(
     let table = state
         .signals()
         .request_flights()
-        .get::<ReadmeProjection, _, crate::AppResult<Vec<crate::models::ReadmeVariant>>>();
+        .get::<ReadmeProjection, _, crate::AppResult<ReadmeFetch>>();
     auth.scope(
         state.signals(),
         crate::request_scope::memo_scope(scope.clone(), async {
@@ -2693,7 +2705,11 @@ async fn resolve_readme_once(
     clean_id: &str,
     force_refresh: bool,
     auth: &RequestCredential,
-) -> crate::AppResult<Vec<crate::models::ReadmeVariant>> {
+) -> crate::AppResult<ReadmeFetch> {
+    let complete = |variants| ReadmeFetch {
+        variants,
+        failure: None,
+    };
     auth.check_current(state)?;
     if force_refresh {
         if let Ok(coords) = state.catalog().get_repo_coordinates(clean_id) {
@@ -2716,7 +2732,7 @@ async fn resolve_readme_once(
             if let Ok(Some(cached)) = db.get_app_detail(clean_id, Some(ttl_secs)) {
                 if let Some(variants) = cached.readme_variants {
                     if !variants.is_empty() {
-                        return Ok(variants);
+                        return Ok(complete(variants));
                     }
                 }
             }
@@ -2726,7 +2742,7 @@ async fn resolve_readme_once(
                 .cached_readme_variants_since(clean_id, ttl_secs, None)
             {
                 let _ = db.update_detail_readme_variants(clean_id, &variants);
-                return Ok(variants);
+                return Ok(complete(variants));
             }
         }
     }
@@ -2734,7 +2750,7 @@ async fn resolve_readme_once(
     let start_epoch = state.catalog_ctx().readme.current_readme_epoch(clean_id);
     let token = auth.token();
     let fetch_ttl = if force_refresh { 0 } else { ttl_secs };
-    let variants = state
+    let fetched = state
         .catalog()
         .fetch_readme_variants(
             clean_id,
@@ -2764,20 +2780,90 @@ async fn resolve_readme_once(
         .await?;
 
     if state.catalog_ctx().readme.current_readme_epoch(clean_id) == start_epoch
-        && !variants.is_empty()
+        && !fetched.variants.is_empty()
     {
+        let variants = &fetched.variants;
         if let Ok(db) = state.db() {
             auth.check(state, &db)?;
-            if ttl_secs > 0 {
+            // 没读全的结果不进缓存，也不替换已有的完整正文。
+            if fetched.failure.is_some() {
+                let stored = db.get_app_detail(clean_id, None).ok().flatten();
+                if stored.is_some_and(|row| row.readme_variants.is_some_and(|v| !v.is_empty())) {
+                    return Ok(fetched);
+                }
+            } else if ttl_secs > 0 {
                 state
                     .catalog_ctx()
                     .readme
-                    .store_readme_variants_memo(clean_id, &variants, ttl_secs);
+                    .store_readme_variants_memo(clean_id, variants, ttl_secs);
             }
-            let _ = db.update_detail_readme_variants(clean_id, &variants);
+            let _ = db.update_detail_readme_variants(clean_id, variants);
         }
     }
-    Ok(variants)
+    Ok(fetched)
+}
+
+/// 详情对应的原始 Release 响应，含展示列表会略去的分包、签名和校验清单。
+/// 只在发布身份和全部附件 ID 都与详情一致时返回。
+pub fn release_inventory(
+    state: &dyn CatalogHost,
+    detail: &AppDetail,
+) -> crate::AppResult<Option<crate::github::models::GitHubReleaseResponse>> {
+    let Some(record) = detail.release.as_ref() else {
+        return Ok(None);
+    };
+    let Some((owner, repo)) = record.repo.split_once('/') else {
+        return Ok(None);
+    };
+    let endpoint = crate::github::github_latest_release_endpoint(owner, repo);
+    let Some((_, payload)) = state
+        .db()?
+        .get_detail_etag_rows(&[&endpoint])?
+        .remove(&endpoint)
+    else {
+        return Ok(None);
+    };
+    Ok(
+        serde_json::from_str::<crate::github::models::GitHubReleaseResponse>(&payload)
+            .ok()
+            .filter(|raw| {
+                let id = raw.node_id.clone().or(raw.id.map(|id| id.to_string()));
+                raw.tag_name == detail.core.latest_version
+                    && id.is_some()
+                    && id == record.id
+                    && crate::github::update_releases::rest_asset_ids(&raw.assets).as_ref()
+                        == Some(&record.asset_ids)
+            }),
+    )
+}
+
+/// 本机保存的正文，不看有效期也不联网。未取得语言变体时用详情自带的默认正文，
+/// 但不包括没有 README 时按名称和简介拼出的占位文字。
+pub fn cached_readme(
+    state: &dyn CatalogHost,
+    clean_id: &str,
+) -> crate::AppResult<Option<(Vec<crate::models::ReadmeVariant>, Option<i64>)>> {
+    let Some(row) = state.db()?.get_app_detail(clean_id, None)? else {
+        return Ok(None);
+    };
+    let cached_at = row.cached_at;
+    if let Some(variants) = row.readme_variants.filter(|list| !list.is_empty()) {
+        return Ok(Some((variants, cached_at)));
+    }
+    let body = row.readme_markdown;
+    let core = &row.core;
+    let placeholder = std::iter::once(core.description.as_str())
+        .chain(core.description_en.as_deref())
+        .any(|text| body == crate::github::detail_fetch::placeholder_readme(&core.name, text));
+    if body.trim().is_empty() || placeholder {
+        return Ok(None);
+    }
+    let variant = crate::models::ReadmeVariant {
+        lang: String::new(),
+        path: "README.md".into(),
+        markdown: body,
+    };
+    Ok(Some((vec![variant], cached_at)))
 }
 
 #[cfg(test)]

@@ -1,0 +1,16 @@
+# icon rotation shown on page, list and recent views; dark mode with large text
+from h import *
+a=App()
+while a.js("!!document.querySelector('.image-preview,.detail-page')"): a.back(); time.sleep(.3)
+a.tap('发现')
+if not a.js("!!document.querySelector('input[type=search]')"): a.tap('搜索应用'); time.sleep(.5)
+a.point(*center(a,"document.querySelector('input[type=search]')")); sh('input keycombination 113 29; input keyevent 67; input text concord-net%sFlClash; input keyevent 66'); time.sleep(1); a.tap('在线搜索')
+a.until("document.body?.innerText.includes('concord-net/')",30); time.sleep(1); log(a.js("[...document.querySelectorAll('main:not([hidden]) li .app-card')].map(e=>e.innerText.replace(/\\n/g,'|').slice(0,60)).slice(0,4)"))
+a.js("[...document.querySelectorAll('main:not([hidden]) li')].find(e=>e.innerText.includes('concord-net/')).querySelector('button').scrollIntoView({block:'center'})"); time.sleep(.4)
+a.point(*center(a,"[...document.querySelectorAll('main:not([hidden]) li')].find(e=>e.innerText.includes('concord-net/')).querySelector('button')")); a.until(f"{M}.innerText.includes('图标来源')",30); time.sleep(1)
+src=lambda: a.js(f"(()=>{{const d=[...{M}.querySelectorAll('dt')].find(e=>e.innerText==='图标来源');return [d.nextElementSibling.innerText.replace(/\\n/g,'|'),{M}.querySelector('.app-icon')?.outerHTML.slice(0,160)]}})()")
+log(src())
+for k in range(3): a.tap('换一个'); a.until(f"!{M}.querySelector('dd button[aria-busy=true]')",20); time.sleep(.4); log(k,src())
+a.shot('icon-source'); sh('cmd uimode night yes; settings put system font_scale 1.5'); time.sleep(3); a.attach(); a.shot('dark-large'); log('dark',a.overflow(),a.js("matchMedia('(prefers-color-scheme:dark)').matches"))
+a.js(f"{M}.querySelector('.release-files')?.scrollIntoView({{block:'start'}})"); a.js("document.querySelector('.release-files button')?.click()"); time.sleep(.5); a.shot('dark-large-files'); bring(a,'.readme-heading','start'); a.shot('dark-large-readme'); log(a.overflow())
+sh('cmd uimode night no; settings put system font_scale 1.0')

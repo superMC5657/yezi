@@ -25,9 +25,10 @@ export function fill(text: string, values: Record<string, string | number>) {
   return text.replace(/\{\{(\w+)\}\}/g, (slot, name) => name in values ? String(values[name]) : slot);
 }
 
-function dictionary({ common, settings, categories, nav, latest, titlebar, installed, app, detail, install_confirm, search, trends }: typeof zh | typeof en) {
+function dictionary({ common, settings, categories, nav, latest, titlebar, installed, app, detail, install_confirm, search, trends, readme, featured }: typeof zh | typeof en) {
   return { common, settings, categories, nav, groups: nav.groups, items: nav.items, latest, titlebar,
-    installed, app, detail, install_confirm, search, trends };
+    installed, app, detail, install_confirm, search, trends, readme, featured,
+    similar: detail.similar, document: detail.readme };
 }
 
 const dictionaries = { 'zh-CN': dictionary(zh), 'en-US': dictionary(en) };

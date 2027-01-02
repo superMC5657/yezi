@@ -1,0 +1,6 @@
+3.0 platform
+12.4 actions ['localsend/localsend', '收藏', '刷新详情', '登录 GitHub', 'LocalSend-1.19.1-android-x64.apk x86_64 · 匹配设备架构 · 推荐 已选', 'LocalSend-1.19.1-android-google-play.apk 未标明架构 · 待检查 选用', '核验详情', '构建文件 22', 'localsend', 'localsend/localsend']
+14.1 ['来自 \nlocalsend/localsend · v1.19.1', '仅下载会把文件保存到你选择的位置，不会安装。'] 22
+14.8 apk_installs {'enabled': False, 'global_install_permission': False, 'revision': 0, 'installs': [], 'installed': []}
+14.8 start_apk_download rejected ['invalid args `request` for command `start_apk_download`: command start_apk_download missing required key request']
+0.3 ['LocalSend-1.19.1-android-arm32v7.apk | 37.8 MB · armv7 · 发布方提供 SHA-256 | 不能在此安装：设备未报告支持此架构 | 仅下载', 'LocalSend-1.19.1-android-arm64v8.apk | 44.7 MB · aarch64 · 发布方提供 SHA-256 | 不能在此安装：设备未报告支持此架构 | 仅下载', 'LocalSend-1.19.1-android-google-play.apk | 123.2 MB · 未标明架构 · 发布方提供 SHA-256 | 可在「APK 选择」中选用 | 仅下载', 'LocalSend-1.19.1-android-x64.apk | 46.9 MB · x86_64 · 发布方提供 SHA-256 | 推荐用于此设备，此版本叶子不能安装应用 | 仅下载', 'LocalSend-1.19.1-windows-arm-64.zip | 23.4 MB · aarch64 · 发布方提供 SHA-256 | 不能在此安装：非 APK 文件 | 仅下载']

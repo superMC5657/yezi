@@ -1,21 +1,4 @@
-/// 外链安全校验：仅放行无空白、无内嵌凭据且带主机的 `http`/`https` URL（协议头归一小写）。
-pub fn validate_external_http_url(url: &str) -> Result<String, String> {
-    const REJECT: &str = "仅支持打开 http/https 协议的安全链接";
-    let trimmed = url.trim();
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(REJECT.to_string());
-    }
-    let clean =
-        yezi_model::homepage::lowercase_http_scheme(trimmed).ok_or_else(|| REJECT.to_string())?;
-    let parsed = reqwest::Url::parse(&clean).map_err(|_| REJECT.to_string())?;
-    if !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.host_str().is_none_or(str::is_empty)
-    {
-        return Err(REJECT.to_string());
-    }
-    Ok(clean)
-}
+pub use yezi_model::homepage::validate_external_http_url;
 
 /// 拉起外部默认浏览器打开安全链接（http/https）。
 pub fn open_external_url(url: &str) -> Result<bool, String> {

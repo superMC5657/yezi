@@ -119,7 +119,7 @@ impl Session {
 }
 
 // Only accept paths resolved by Core. The WebView never supplies a URL or filename.
-fn image_data(root: &Path, path: &Path) -> Option<String> {
+pub(super) fn image_data(root: &Path, path: &Path) -> Option<String> {
     const LIMIT: u64 = 5 * 1024 * 1024;
     let file = path.canonicalize().ok()?;
     if !file.starts_with(root.canonicalize().ok()?) || !file.is_file() {
@@ -434,6 +434,9 @@ mod tests {
                 "open_verification",
                 "system_theme",
                 "system_proxy",
+                "export_files",
+                "open_links",
+                "clipboard",
             ] {
                 assert_eq!(facts[key], android);
             }
@@ -514,6 +517,8 @@ mod tests {
                     Err("unsupported")
                 ));
             }
+            crate::session::exports::tests::follow_the_capability(&session, android).await;
+            crate::session::project::tests::reads_without_a_device(&session, id).await;
             assert!(toggle_favorite(&session, id.into()).await.unwrap());
             let account = mobile_account(&session, AccountRequest::Read)
                 .await

@@ -919,3 +919,233 @@ async fn apk_filtered_split_is_not_reported_as_no_apk() {
         assert_eq!(apk.excluded[0].reason, "split");
     }
 }
+
+fn inventory_release(tag: &str) -> serde_json::Value {
+    let asset = |id: u64, name: &str, size: u64, digest: Option<String>| {
+        json!({"id":id, "name":name, "size":size, "digest":digest,
+            "browser_download_url": format!("https://github.com/builds/release/releases/download/{tag}/{name}")})
+    };
+    json!({
+        "id": 7, "tag_name": tag, "body": "说明", "published_at":"2026-09-03T01:20:00+08:00",
+        "html_url":format!("https://github.com/builds/release/releases/tag/{tag}"),
+        "assets": [
+            asset(1, "Tool-arm64-v8a.apk", 45_000_000, Some(format!("sha256:{}", "a".repeat(64)))),
+            asset(2, "Tool.apks", 60_000_000, None),
+            asset(3, "Tool-x64-Setup.exe", 50_000_000, None),
+            asset(4, "Tool.ipa", 30_000_000, None),
+            asset(5, "notes-archive.tar.gz", 1_000, None),
+            asset(6, "SHA256SUMS", 300, None),
+        ]
+    })
+}
+
+#[tokio::test]
+async fn files_list_every_format_without_a_device_and_never_expose_addresses() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = state(&dir);
+    catalog(&app, true);
+    let api = serve(|raw| {
+        if raw.starts_with("GET /repos/builds/release/releases/latest ") {
+            return Reply::ok(inventory_release("v2").to_string()).header("etag", "one");
+        }
+        Reply::ok("{}")
+    })
+    .await;
+    let uncached = browse_from(&app, APP, BrowseMode::Cached, sources(&api), None)
+        .await
+        .unwrap();
+    assert!(uncached.files.is_none());
+    let project = uncached.project.unwrap();
+    assert_eq!(
+        (project.owner.as_str(), project.repo.as_str()),
+        ("acme", "tool")
+    );
+    assert!(project.cataloged);
+
+    let live = browse_from(&app, APP, BrowseMode::Normal, sources(&api), None)
+        .await
+        .unwrap();
+    let wire = serde_json::to_string(&live).unwrap();
+    assert!(!wire.contains("releases/download") && !wire.contains(&"a".repeat(64)));
+    let files = live.files.unwrap();
+    assert!(!files.incomplete);
+    let rows: Vec<_> = files
+        .files
+        .iter()
+        .map(|f| (f.name.as_str(), f.platform, f.digest))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                "Tool-arm64-v8a.apk",
+                Some("android"),
+                DigestBasis::Published
+            ),
+            ("Tool.apks", Some("android"), DigestBasis::Manifest),
+            ("Tool.ipa", Some("ios"), DigestBasis::Manifest),
+            ("Tool-x64-Setup.exe", Some("windows"), DigestBasis::Manifest),
+            ("notes-archive.tar.gz", None, DigestBasis::Manifest),
+        ]
+    );
+    let mut keys: Vec<_> = files.files.iter().map(|f| f.key.clone().unwrap()).collect();
+    assert_eq!(files.files[0].arch.as_deref(), Some("aarch64"));
+
+    // 附件重传后只有该文件的键改变，旧键不再指向任何文件。
+    let moved = serve(|raw| {
+        if raw.starts_with("GET /repos/builds/release/releases/latest ") {
+            let mut body = inventory_release("v2");
+            body["assets"][1]["id"] = json!(22);
+            return Reply::ok(body.to_string()).header("etag", "two");
+        }
+        Reply::ok("{}")
+    })
+    .await;
+    let after = browse_from(&app, APP, BrowseMode::Refresh, sources(&moved), None)
+        .await
+        .unwrap()
+        .files
+        .unwrap();
+    assert_ne!(after.revision, files.revision);
+    let next: Vec<_> = after.files.iter().map(|f| f.key.clone().unwrap()).collect();
+    assert_ne!(keys[1], next[1]);
+    keys.remove(1);
+    assert!(keys.iter().all(|key| next.contains(key)));
+
+    // 原始响应丢失时仍列出名称，但要求刷新后才能下载。
+    app.db()
+        .unwrap()
+        .conn()
+        .execute("DELETE FROM api_etag_cache", [])
+        .unwrap();
+    let partial = browse_from(&app, APP, BrowseMode::Cached, sources(&moved), None)
+        .await
+        .unwrap()
+        .files
+        .unwrap();
+    assert!(partial.incomplete && partial.revision.is_none());
+    assert!(partial.files.iter().any(|f| f.name == "Tool.ipa"));
+    assert!(partial.files.iter().all(|f| f.key.is_none()));
+    assert!(partial.moved_to.is_none());
+}
+
+#[tokio::test]
+async fn files_of_a_transferred_repository_name_its_new_home_and_stay_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = state(&dir);
+    catalog(&app, true);
+    let transferred = |stray: bool| {
+        let mut body = inventory_release("v2")
+            .to_string()
+            .replace("github.com/builds/release/", "github.com/new-home/tool/");
+        if stray {
+            body = body.replacen(
+                "new-home/tool/releases/download",
+                "other/tool/releases/download",
+                1,
+            );
+        }
+        body
+    };
+    for (stray, expected) in [(false, Some("new-home/tool")), (true, None)] {
+        let body = transferred(stray);
+        let api = serve(move |raw| {
+            if raw.starts_with("GET /repos/builds/release/releases/latest ") {
+                return Reply::ok(body.clone()).header("etag", if stray { "b" } else { "a" });
+            }
+            Reply::ok("{}")
+        })
+        .await;
+        let detail = browse_from(&app, APP, BrowseMode::Refresh, sources(&api), None)
+            .await
+            .unwrap();
+        let files = detail.files.unwrap();
+        assert_eq!(files.moved_to.as_deref(), expected);
+        assert!(files.incomplete && files.revision.is_none());
+        assert!(!files.files.is_empty() && files.files.iter().all(|f| f.key.is_none()));
+    }
+}
+
+#[tokio::test]
+async fn readme_reads_the_local_copy_first_and_explains_why_it_was_not_updated() {
+    use crate::FetchErrorKind;
+    const BUDGET: Duration = Duration::from_secs(10);
+    let dir = tempfile::tempdir().unwrap();
+    let app = state(&dir);
+    catalog(&app, false);
+    let api = serve(|raw| {
+        if raw.starts_with("GET /repos/acme/tool/contents?") {
+            return Reply::ok(
+                json!([{"name":"README.md","path":"README.md","type":"file"},
+                    {"name":"README.zh-CN.md","path":"README.zh-CN.md","type":"file"}])
+                .to_string(),
+            );
+        }
+        if raw.starts_with("GET /repos/acme/tool/contents/README.zh-CN.md") {
+            return Reply::ok("# 中文");
+        }
+        if raw.starts_with("GET /repos/acme/tool/contents/README.md") {
+            return Reply::ok("# English");
+        }
+        if raw.starts_with("GET /repos/acme/tool/releases/latest ") {
+            return Reply::ok(r#"{"id":8,"tag_name":"v3","assets":[]}"#);
+        }
+        Reply::ok("{}")
+    })
+    .await;
+    async fn read(app: &AppState, mode: BrowseMode, api: &TestServer) -> AppResult<ReadmePage> {
+        readme::read_from(app, "Acme/Tool", mode, BUDGET, sources(api)).await
+    }
+    let cold = read(&app, BrowseMode::Cached, &api).await.unwrap();
+    assert!(cold.variants.is_empty() && cold.failure.is_none() && cold.unchecked);
+    assert_eq!(api.hits(), 0);
+
+    browse_from(&app, APP, BrowseMode::Normal, sources(&api), None)
+        .await
+        .unwrap();
+    let live = read(&app, BrowseMode::Normal, &api).await.unwrap();
+    let langs = |page: &ReadmePage| -> Vec<String> {
+        page.variants.iter().map(|v| v.lang.clone()).collect()
+    };
+    assert_eq!(live.app_id, APP);
+    assert_eq!(langs(&live), ["zh-CN", "en-US"]);
+    assert!(live.failure.is_none() && !live.unchecked);
+
+    for (status, limited) in [
+        ("500 Internal Server Error", false),
+        ("429 Too Many Requests", true),
+    ] {
+        let down = serve(move |_| Reply::status(status)).await;
+        let kept = read(&app, BrowseMode::Refresh, &down).await.unwrap();
+        assert_eq!(langs(&kept), ["zh-CN", "en-US"]);
+        assert!(kept.cached_at.is_some());
+        assert_eq!(
+            kept.failure,
+            Some(if limited {
+                FetchErrorKind::RateLimited
+            } else {
+                FetchErrorKind::Unavailable
+            })
+        );
+    }
+    let offline = read(&app, BrowseMode::Cached, &api).await.unwrap();
+    assert_eq!(langs(&offline), ["zh-CN", "en-US"]);
+
+    let slow = readme::read_from(
+        &app,
+        APP,
+        BrowseMode::Refresh,
+        Duration::ZERO,
+        sources(&api),
+    )
+    .await
+    .unwrap();
+    assert_eq!(slow.failure, Some(FetchErrorKind::Timeout));
+    assert_eq!(langs(&slow), ["zh-CN", "en-US"]);
+    assert!(read(&app, BrowseMode::Cached, &api).await.is_ok());
+    assert!(
+        readme::read_from(&app, "bad\nid", BrowseMode::Cached, BUDGET, sources(&api))
+            .await
+            .is_err()
+    );
+}

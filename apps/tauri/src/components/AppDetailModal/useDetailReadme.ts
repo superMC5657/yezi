@@ -1,36 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { TFunction } from 'i18next';
 import { jumpToReadme, renderReadme, usePreparedReadme } from './readmeDocument';
+import { readmeAlerts, readmeBases } from './readmeRender';
 import { tauriApi, type ReadmeVariant } from '../../services/api';
 import { useResolvedMarkdownImages } from '../../services/assetCache';
 import {
   README_VARIANTS_TTL_MS, readmeCacheKey, readmeVariantsCache, rememberVariants,
 } from '../../services/readmeVariantsCache';
-
-// GitHub Markdown 块级引用 Alerts 预处理器（支持 [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]）
-function preprocessGitHubAlerts(markdown: string, t?: TFunction): string {
-  if (!markdown || !markdown.includes('[!')) return markdown;
-  const alertRegex = /^>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][^\n]*\n((?:^>[^\n]*\n?)*)/gim;
-  return markdown.replace(alertRegex, (_match, type, body) => {
-    const alertType = type.toLowerCase();
-    const cleanBody = body
-      .split('\n')
-      .map((line: string) => line.replace(/^>\s?/, ''))
-      .join('\n')
-      .trim();
-    const titleKey = `detail.readme.alert_${alertType}`;
-    const defaultTitles: Record<string, string> = {
-      note: 'Note',
-      tip: 'Tip',
-      important: 'Important',
-      warning: 'Warning',
-      caution: 'Caution',
-    };
-    const titleText = t ? (t(titleKey as any) as string) : (defaultTitles[alertType] || type);
-    return `\n<div class="markdown-alert markdown-alert-${alertType}">\n<div class="markdown-alert-title">${titleText}</div>\n\n${cleanBody}\n\n</div>\n`;
-  });
-}
 
 type ReadmeLang = 'zh-CN' | 'en-US';
 
@@ -207,29 +183,13 @@ export function useDetailReadme(opts: {
   const activeVariant = variants.find((v) => v.lang === readmeLang && v.markdown);
   const activeMarkdown = activeVariant?.markdown || readmeMarkdown;
 
-  const { rawBaseUrl, repoBaseUrl } = useMemo(() => {
-    const host = forgeHost || 'github.com';
-    if (host === 'github.com') {
-      return {
-        rawBaseUrl: `https://raw.githubusercontent.com/${owner}/${repo}/HEAD/`,
-        repoBaseUrl: `https://github.com/${owner}/${repo}/blob/HEAD/`,
-      };
-    }
-    if (host.includes('gitlab')) {
-      return {
-        rawBaseUrl: `https://${host}/${owner}/${repo}/-/raw/HEAD/`,
-        repoBaseUrl: `https://${host}/${owner}/${repo}/-/blob/HEAD/`,
-      };
-    }
-    return {
-      rawBaseUrl: `https://${host}/${owner}/${repo}/raw/branch/main/`,
-      repoBaseUrl: `https://${host}/${owner}/${repo}/src/branch/main/`,
-    };
-  }, [owner, repo, forgeHost]);
+  const { rawBaseUrl, repoBaseUrl } = useMemo(
+    () => readmeBases(owner, repo, forgeHost), [owner, repo, forgeHost],
+  );
 
   const { document, dark, pending } = usePreparedReadme(activeMarkdown, owner, repo, forgeHost);
   const { html: baseReadmeHtml, headings } = useMemo(() => renderReadme(
-    pending ? '' : preprocessGitHubAlerts(document?.markdown ?? activeMarkdown, t),
+    pending ? '' : readmeAlerts(document?.markdown ?? activeMarkdown, kind => t(`detail.readme.alert_${kind}`)),
     { prepared: document, dark, rawBaseUrl, repoBaseUrl,
       preview: t('readme.preview'), notes: t('readme.notes'), back: t('readme.back') },
   ), [activeMarkdown, document, pending, dark, rawBaseUrl, repoBaseUrl, t]);

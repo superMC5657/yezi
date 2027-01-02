@@ -11,6 +11,24 @@ pub fn lowercase_http_scheme(trimmed: &str) -> Option<String> {
     None
 }
 
+/// 外链安全校验：仅放行无空白、无内嵌凭据且带主机的 `http`/`https` URL（协议头归一小写）。
+pub fn validate_external_http_url(url: &str) -> Result<String, String> {
+    const REJECT: &str = "仅支持打开 http/https 协议的安全链接";
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(REJECT.to_string());
+    }
+    let clean = lowercase_http_scheme(trimmed).ok_or_else(|| REJECT.to_string())?;
+    let parsed = url::Url::parse(&clean).map_err(|_| REJECT.to_string())?;
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.host_str().is_none_or(str::is_empty)
+    {
+        return Err(REJECT.to_string());
+    }
+    Ok(clean)
+}
+
 /// 合法网络主机：剥尾点后非空、不以 `.` 开头，且为含 `.` 的域名/IPv4、`localhost` 或 `[...]` IPv6。
 /// 拒绝 `https://none` 这类单段占位主机。
 fn is_network_host(host: &str) -> bool {

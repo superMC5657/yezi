@@ -6,6 +6,7 @@ import { catalog, type Home } from './catalog';
 import { AppIcon, AppList, Loading, Notice, type OpenApp } from './components';
 import type { CatalogRow } from './commands';
 import type { useStartup } from './useStartup';
+import type { Recent } from './useRecent';
 import { t, shared, description, platformLabel } from './i18n';
 
 type Startup = ReturnType<typeof useStartup>;
@@ -53,8 +54,8 @@ function Featured({ apps, open, online }: { apps: CatalogRow[]; open: OpenApp; o
   </>;
 }
 
-export function HomePage({ startup, open, discover }: {
-  startup: Startup; open: OpenApp; discover: () => void;
+export function HomePage({ startup, recent, open, discover }: {
+  startup: Startup; recent: Recent; open: OpenApp; discover: () => void;
 }) {
   const { snapshot, readFailed, refresh, offline, retry } = startup;
   const [seed] = useState(() => visitSeed());
@@ -91,6 +92,14 @@ export function HomePage({ startup, open, discover }: {
       : apps.length
         ? <AppList apps={apps} open={open} online={!offline} />
         : <p>{label ? t(`本地目录中暂无 ${label} 应用`, `No ${label} apps in the local catalog`) : t('本地目录暂无应用', 'No apps in the local catalog')}</p>)}
+    {!!recent.apps.length && <section aria-label={shared('featured', 'recent')}>
+      <div className="section-heading">
+        <h3>{shared('featured', 'recent')}</h3>
+        <button className="btn-fluent btn-ghost" onClick={recent.clear}>{shared('featured', 'clear_recent')}</button>
+      </div>
+      {recent.failed && <Notice>{t('未能清空浏览记录，请重试', 'Couldn\'t clear the recent views. Try again.')}</Notice>}
+      <AppList apps={recent.apps} open={open} online={!offline} />
+    </section>}
     {page && <>
       <h3>{shared('latest', 'filter_released')}</h3>
       {page.recent.length

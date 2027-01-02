@@ -11,8 +11,11 @@ use crate::repositories::{card_hydrator, detail_service, DetailSources};
 use crate::AppState;
 
 pub(super) mod browse;
-pub(super) use browse::{browse_android_detail, browse_detail};
-pub use browse::{AndroidDevice, ApkChoices, BrowseDetail, BrowseMode, BrowseStatus};
+pub(super) use browse::{browse_android_detail, browse_detail, read_readme};
+pub use browse::{
+    AndroidDevice, ApkChoices, BrowseDetail, BrowseMode, BrowseStatus, DigestBasis, ProjectFacts,
+    ReadmePage, ReleaseFile, ReleaseFiles,
+};
 
 /// 应用详情：网络默认允许；TTL 命中直返缓存，否则走 ETag 条件请求拉取并落库。
 /// `force_refresh` 为手动刷新按钮透传位，为 `true` 时跳过 TTL 与 ETag 复用、直探远端。

@@ -1,11 +1,16 @@
 use super::{detail_service, AppState, DetailSources};
-use crate::models::ReleaseStatus;
+use crate::models::{AppCore, ReleaseStatus};
 use crate::AppResult;
 use serde::Serialize;
 
 pub(in crate::services) mod apk;
+pub(in crate::services) mod files;
 pub(in crate::services) mod mapping;
+mod readme;
 pub use apk::{AndroidDevice, ApkChoices};
+pub use files::{DigestBasis, ReleaseFile, ReleaseFiles};
+pub(in crate::services) use readme::read_readme;
+pub use readme::ReadmePage;
 
 #[cfg(test)]
 mod tests;
@@ -27,10 +32,53 @@ pub enum BrowseStatus {
     Unavailable,
 }
 
-/// 浏览不需要 README、资产地址或安装凭据；日期只取自对应的发布记录。
+/// 与发布无关的项目资料。尚未读到详情时来自收录目录或本机卡片缓存。
+#[derive(Debug, Default, Serialize)]
+pub struct ProjectFacts {
+    pub name: String,
+    pub owner: String,
+    pub repo: String,
+    pub forge: String,
+    pub forge_host: String,
+    pub homepage: Option<String>,
+    pub license: String,
+    pub stars: u64,
+    pub forks: u64,
+    pub category: String,
+    pub verified: bool,
+    pub cataloged: bool,
+    pub source: Option<String>,
+    pub alternatives: Vec<String>,
+    pub platforms: Vec<String>,
+}
+
+impl From<AppCore> for ProjectFacts {
+    fn from(core: AppCore) -> Self {
+        Self {
+            name: core.name,
+            owner: core.owner,
+            repo: core.repo,
+            forge: core.forge.unwrap_or_else(|| "github".into()),
+            forge_host: core.forge_host.unwrap_or_else(|| "github.com".into()),
+            homepage: core.homepage,
+            license: core.license,
+            stars: core.stars,
+            forks: core.forks,
+            category: core.category,
+            verified: core.is_verified,
+            cataloged: core.is_cataloged == Some(true),
+            source: core.source,
+            alternatives: core.alternatives,
+            platforms: core.platforms,
+        }
+    }
+}
+
+/// 不含 README、资产地址或安装凭据；日期只取自对应的发布记录。
 #[derive(Debug, Serialize)]
 pub struct BrowseDetail {
     pub app_id: String,
+    pub project: Option<ProjectFacts>,
     pub release_repo: String,
     pub description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,6 +93,8 @@ pub struct BrowseDetail {
     pub has_apk: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub apk: Option<ApkChoices>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<ReleaseFiles>,
     pub is_stale: bool,
     pub cached_at: Option<i64>,
 }
@@ -117,7 +167,17 @@ async fn browse_from(
                 return Err(crate::AppError::ReleaseChanged);
             }
         }
+        let project = crate::repositories::card_hydrator::cached_summaries(
+            state,
+            std::slice::from_ref(&app_id),
+        )
+        .await?
+        .pop()
+        .flatten()
+        .map(|row| row.core.into());
         return Ok(BrowseDetail {
+            project,
+            files: None,
             catalog_version: item
                 .as_ref()
                 .filter(|row| crate::github::CatalogItem::is_concrete_version(&row.default_version))
@@ -167,6 +227,11 @@ async fn browse_from(
         .filter(|_| status != BrowseStatus::Empty)
         .map(|device| apk::project(state, &app_id, &release_repo, &detail, device))
         .transpose()?;
+    let files = (status != BrowseStatus::Empty)
+        .then(|| files::inventory(state, &app_id, &release_repo, &detail))
+        .transpose()?
+        .flatten()
+        .map(|inventory| inventory.view);
     // The desktop display can omit small configuration APKs retained in the raw inventory.
     let has_apk = match &apk {
         Some(choices) if choices.incomplete => None,
@@ -178,15 +243,19 @@ async fn browse_from(
         }),
         None => has_apk,
     };
+    let mut core = detail.core;
+    let version = has_version.then(|| std::mem::take(&mut core.latest_version));
     Ok(BrowseDetail {
         apk,
+        files,
         app_id,
         release_repo,
-        description: detail.core.description,
-        description_en: detail.core.description_en,
+        description: std::mem::take(&mut core.description),
+        description_en: core.description_en.take(),
+        project: Some(core.into()),
         catalog_version: None,
         catalog_released_at: None,
-        version: has_version.then_some(detail.core.latest_version),
+        version,
         released_at: detail
             .release
             .filter(|_| has_version)

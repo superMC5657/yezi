@@ -86,6 +86,137 @@ pub async fn get_recently_viewed_apps(
     .collect())
 }
 
+/// 最近浏览的清空遮罩（存储于 `ui_prefs` 的 `ui.recent.views_mask` 键，保留后端 `view_history` 供画像使用）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecentViewsMask {
+    pub cleared_at_sec: i64,
+    pub reopened_at_ms: std::collections::HashMap<String, i64>,
+}
+
+impl RecentViewsMask {
+    pub fn from_json(raw: Option<&str>) -> Self {
+        let Some(src) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Self::default();
+        };
+        let Ok(wire) = serde_json::from_str::<RecentViewsMaskWire>(src) else {
+            return Self::default();
+        };
+        Self {
+            cleared_at_sec: wire.cleared_at_sec.max(0),
+            reopened_at_ms: wire
+                .reopened_at
+                .into_iter()
+                .map(|(app_id, ts)| (crate::forge::canonical_lookup_id(&app_id), ts))
+                .filter(|(key, ts)| !key.is_empty() && *ts > 0)
+                .collect(),
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        let wire = RecentViewsMaskWire {
+            cleared_at_sec: self.cleared_at_sec,
+            reopened_at: self.reopened_at_ms.clone(),
+        };
+        serde_json::to_string(&wire).unwrap_or_default()
+    }
+
+    pub fn mark_cleared(&mut self, items: &[RecentlyViewedApp], now_sec: i64) {
+        let max_viewed = items
+            .iter()
+            .map(|item| item.viewed_at)
+            .filter(|&v| v > 0)
+            .max()
+            .unwrap_or(0);
+        self.cleared_at_sec = now_sec.max(max_viewed).max(1);
+        self.reopened_at_ms.clear();
+    }
+
+    pub fn unmask_app(&mut self, app_id: &str, now_ms: i64) -> bool {
+        if self.cleared_at_sec <= 0 {
+            return false;
+        }
+        let key = crate::forge::canonical_lookup_id(app_id);
+        if key.is_empty() {
+            return false;
+        }
+        self.reopened_at_ms.insert(key, now_ms);
+        true
+    }
+
+    pub fn filter_items(&self, items: Vec<RecentlyViewedApp>) -> Vec<RecentlyViewedApp> {
+        if self.cleared_at_sec <= 0 {
+            return items;
+        }
+        let mut kept: Vec<(usize, i64, RecentlyViewedApp)> = Vec::new();
+        let mut has_reopened = false;
+        for (idx, item) in items.into_iter().enumerate() {
+            let key = crate::forge::canonical_lookup_id(&item.summary.core.id);
+            let reopened_ms = self.reopened_at_ms.get(&key).copied();
+            let viewed_ms = item.viewed_at.saturating_mul(1000);
+            let after_clear = item.viewed_at > self.cleared_at_sec;
+            if let Some(reopened) = reopened_ms {
+                has_reopened = true;
+                kept.push((idx, viewed_ms.max(reopened), item));
+            } else if after_clear {
+                kept.push((idx, viewed_ms, item));
+            }
+        }
+        if has_reopened && kept.len() > 1 {
+            kept.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        }
+        kept.into_iter().map(|(_, _, item)| item).collect()
+    }
+}
+
+/// `ui.recent.views_mask` 的 JSON 线格式（camelCase；出现未知字段时整体视为非法并回退默认掩码）。
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecentViewsMaskWire {
+    #[serde(default)]
+    cleared_at_sec: i64,
+    #[serde(default)]
+    reopened_at: std::collections::HashMap<String, i64>,
+}
+
+/// 清空后仍可见的最近浏览，截到首页条数。
+pub async fn visible_recent_views(state: &AppState) -> crate::AppResult<Vec<RecentlyViewedApp>> {
+    let items = get_recently_viewed_apps(state).await?;
+    let mut items = recent_views_mask(state)?.filter_items(items);
+    items.truncate(
+        crate::config::get_project_config()
+            .limits
+            .recent_view_display_limit,
+    );
+    Ok(items)
+}
+
+fn recent_views_mask(state: &AppState) -> crate::AppResult<RecentViewsMask> {
+    let raw = super::settings::ui_prefs_get(state, crate::db::UI_PREF_RECENT_VIEWS_MASK)?;
+    Ok(RecentViewsMask::from_json(raw.as_deref()))
+}
+
+fn save_recent_views_mask(state: &AppState, mask: &RecentViewsMask) -> crate::AppResult<()> {
+    super::settings::ui_prefs_set(state, crate::db::UI_PREF_RECENT_VIEWS_MASK, &mask.to_json())
+}
+
+/// 记录一次打开，并让清空前看过的同一应用重新出现。
+pub fn open_recent_view(state: &AppState, app_id: &str) -> crate::AppResult<()> {
+    record_app_view(state, app_id.to_owned())?;
+    let mut mask = recent_views_mask(state)?;
+    if mask.unmask_app(app_id, crate::now_ms() as i64) {
+        save_recent_views_mask(state, &mask)?;
+    }
+    Ok(())
+}
+
+/// 清空展示。浏览记录仍用于本机推荐。
+pub async fn clear_recent_views(state: &AppState) -> crate::AppResult<()> {
+    let items = get_recently_viewed_apps(state).await?;
+    let mut mask = recent_views_mask(state)?;
+    mask.mark_cleared(&items, crate::now_secs());
+    save_recent_views_mask(state, &mask)
+}
+
 pub fn watch_app(state: &AppState, app_id: String) -> crate::AppResult<bool> {
     let id = super::require_app_id(&app_id)?;
     let flag = state.catalog.is_cataloged(&id);
@@ -392,5 +523,38 @@ mod export_file_tests {
                 .as_deref(),
             Some("https://mirror.example.com")
         );
+    }
+}
+
+#[cfg(test)]
+mod recent_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cleared_views_stay_hidden_until_the_app_is_opened_again() {
+        let items = (0..12)
+            .map(|n| crate::services::tests::sample_item(&format!("acme/app{n}")))
+            .collect();
+        let state = AppState::test_with(
+            crate::db::Database::open_in_memory().unwrap(),
+            crate::github::CatalogService::with_items(items),
+        );
+        for n in 0..12 {
+            open_recent_view(&state, &format!("acme/app{n}")).unwrap();
+        }
+        open_recent_view(&state, "ACME/app3").unwrap();
+        let limit = crate::config::get_project_config()
+            .limits
+            .recent_view_display_limit;
+        assert_eq!(visible_recent_views(&state).await.unwrap().len(), limit);
+        clear_recent_views(&state).await.unwrap();
+        assert!(visible_recent_views(&state).await.unwrap().is_empty());
+        // 推荐画像仍能读到完整记录。
+        assert_eq!(get_recently_viewed_apps(&state).await.unwrap().len(), 12);
+        open_recent_view(&state, "acme/app7").unwrap();
+        let rows = visible_recent_views(&state).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].summary.core.id, "acme/app7");
+        assert!(open_recent_view(&state, "bad id").is_err());
     }
 }

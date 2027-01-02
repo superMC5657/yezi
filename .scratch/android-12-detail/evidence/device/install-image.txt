@@ -1,0 +1,7 @@
+3.5 home True
+5.5 recent ['LocalSend', 'Motrix', 'Gopeed', 'flclash']
+19.5 out translate(9.0995px, 27.7306px) scale(2.75)
+21.8 out translate(34.1231px, 103.99px) scale(7.5625)
+24.7 in translate(5.5247px, 16.8364px) scale(2.0625)
+24.7 page zoom 1
+25.3 closed True

@@ -43,8 +43,24 @@ class DeviceInfo(activity: Activity) : Plugin(activity) {
         copyUserCode(invoke.getArgs().getString("userCode"))
     }
 
+    @Command
+    fun openLink(invoke: Invoke) = verify(invoke) { openLink(invoke.getArgs().getString("url")) }
+
+    @Command
+    fun copyText(invoke: Invoke) = verify(invoke) { copyText(invoke.getArgs().getString("text")) }
+
+    @Command
+    fun copyImage(invoke: Invoke) = verify(invoke) { copyImage(invoke.getArgs().getString("name")) }
+
+    @Command
+    fun saveExport(invoke: Invoke) = window.fileExports.save(invoke)
+
+    @Command
+    fun cancelExport(invoke: Invoke) = window.fileExports.cancel(invoke)
+
     override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) {
         network.stop()
+        window.fileExports.abandon()
         super.onDestroy(activity)
     }
 

@@ -17,7 +17,12 @@ const exclusions: Record<ApkExclusion, () => string> = {
   invalid_asset: () => t('文件信息无效', 'Invalid file details'),
 };
 
-function exclusion(reason: ApkExclusion) {
+export function movedNote(repo: string) {
+  return t(`发布仓已迁至 ${repo}，与收录信息不一致，暂不能在应用内下载。可前往发布页下载。`,
+    `The release repository has moved to ${repo} and no longer matches the catalog, so its files can't be downloaded here. Use the release page instead.`);
+}
+
+export function exclusion(reason: ApkExclusion) {
   return Object.prototype.hasOwnProperty.call(exclusions, reason) ? exclusions[reason]() : t('无法确认文件信息', 'Can\'t confirm file details');
 }
 
@@ -48,6 +53,8 @@ export function ApkPicker({ detail, loading, failed, choice, select }: {
 }) {
   if (loading || !detail?.apk) return null;
   const apk = usableApk(detail);
+  const moved = detail.files?.moved_to;
+  if (!failed && !apk && moved) return <p className="release-note">{movedNote(moved)}</p>;
   if (failed || !apk) return <p className="release-note">{t('无法核实此版本的文件，请刷新详情后重新选择。', 'Can\'t verify the files for this release. Refresh the details and select a file again.')}</p>;
   const selected = choice ?? apk.recommended;
   const { candidates, excluded } = apk;
@@ -80,6 +87,7 @@ export function ApkPicker({ detail, loading, failed, choice, select }: {
         ? <>{apk.package_source === 'official' ? t('官方目录包名', 'Official package name') : t('本地核对包名', 'Locally confirmed package name')} · <bdi>{apk.package_name}</bdi></>
         : t('缺少已确认的包名，仅可浏览，无法安装。', 'No confirmed package name. You can browse this release but can\'t install it.')}</p>
     </>}
-    {!!excluded.length && <ExcludedFiles files={excluded} />}
+    {/* The full file list states the same reasons. */}
+    {!!excluded.length && !detail.files && <ExcludedFiles files={excluded} />}
   </section>;
 }

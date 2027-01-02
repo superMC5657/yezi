@@ -1,0 +1,7 @@
+6.3 recent [['LocalSend', True], ['flclash', True]]
+13.2 Gopeed | 官方认证 |  | 使用 Go 与 Flutter 打造的现代全平台高速下载器，支持 HTTP、BT、磁力链与扩展插件。 |  | 版本 | v2.1.0 | 发布时间 | 2027-01-01 | 有效发布仓 | gopeedlab/gopeed | 收藏 | 刷新详情 | 关联已装应用 | 登录 GitHub |  | 当前离线，显示缓存详情 |  | APK 选择 | 2 |  | 设备架构（按优先顺序）x86_64 |  | Gopeed-v2.1.0-android-x86_64.apk | x86_64 · 匹配设备架构 · 推荐 | 已选 | Gopeed-v2.1.0-android.apk | 未标明架构 · 待检查 | 选用 |  | 官方目录包名 · com.gopeed.gopeed |  | 下载并核验 | 发布说明 | 🪟 Windows	EXE	amd64	📥 | arm64	📥 | Portable	amd64	📥 | arm64	📥 | 🍎 MacOS	DMG	universal	📥 | amd64	📥 | arm64
+13.9 notices ['当前离线，显示缓存详情', '部分图片未能加载\n\n重试']
+15.8 images [['', 1200], ['Test Status', 0], ['Codecov', 0], ['Release', 0], ['Download', 0], ['Donate', 0], ['WeChat', 0], ['Discord', 0], ['GopeedLab%2Fgope', 0], ['Swiftproxy', 240], ['应用截图', 2048], ['', 500]]
+15.9 similar [['qBittorrent', True], ['Motrix', True], ['yt-dlp', True], ['Persepolis', False]]
+17.7 en '      \n\nOfficial\xa0Website\xa0· Extension\xa0Store\xa0· Download\xa0|\u2002English\xa0· 中文\xa0· 日本語\xa0· 正體中文\xa0· Tiếng\xa0' []
+21.9 online again []

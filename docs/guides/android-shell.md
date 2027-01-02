@@ -106,6 +106,28 @@ python -B apps/mobile/tests/check_apk.py "$dir/test-4005.apk" arm64-v8a x86_64 -
 
 在下面的浏览器命令后加 `--discovery` 可重放平台、最新、历史、在线翻页、限流、六榜、过期榜单、平台未确认、仓库信息未加载和未更新的原因、双语窄屏。
 
+## 项目详情、README 与文件导出
+
+详情依次显示身份与版本、主操作、APK 选择、发布说明、构建文件、项目信息、相似项目和 README。文件名单默认折叠，正在处理的任务始终显示。从相似项目进入另一详情后，系统返回恢复原项目的 README 语言和滚动位置。
+
+| 命令 | 内容 |
+| --- | --- |
+| `browse_detail` | 增加 `project`（开发者、托管源、主页、协议、统计、收录标记）和 `files`（当前发布的全部文件、大小、平台、架构和校验依据，不含下载地址）。`incomplete` 表示刷新后才能导出，`moved_to` 表示发布仓已转移，刷新无效 |
+| `similar_apps` / `recent_views` | 相似项目与理由。最近浏览的读取、记录和清空，每次返回整份列表 |
+| `confirmed_icons` / `icon_source` | 批量读取已确认图标，每批至多 48 项。读取或更换未收录项目的图标来源 |
+| `readme_page` | `cached` 只读本地，`normal` 与 `refresh` 联网。更新失败时保留旧正文、保存时间和原因：`network`、`timeout`、`rate-limited`、`unavailable` |
+| `prepare_readme` / `readme_image` | 正文准备不联网。图片经核心缓存后以 `data:` 返回，请求不带访问令牌，WebView 不直接连接图片主机 |
+| `hand_off` | 把网页链接、文本或 PNG 交给系统，返回系统是否接受。只接受 http 和 https 地址 |
+| `file_exports`、`start_file_export`、`save_file_export`、`cancel_file_export` | 下载到私有目录并核对摘要，再写入系统选择器给出的文档 |
+
+正文在 WebView 内净化后渲染，脚本和内联事件都不保留，章节锚点在页内跳转，其他链接只经 `hand_off` 打开。README 渲染与图片回填由 [readmeRender](../../apps/tauri/src/components/AppDetailModal/readmeRender.ts) 提供，桌面与移动端共用。
+
+导出与安装互相独立，命令、文件键、私有目录和 FileProvider 授权都不同。导出不写下载回执、安装会话和已装记录。取消选择器后任务回到待保存。目标不可写时删除本次新建的空文档，并可重新选择。摘要与发布方不符的文件立即删除。任务只属于本次运行，启动时清空私有目录。
+
+能力快照的 `export_files`、`links`、`clipboard` 决定这些操作是否出现，命令入口再核对一次。浏览版可以导出，不能安装。模拟 iOS 只能阅读和查看文件。
+
+在下面的浏览器命令后加 `--detail` 可重放详情、README、图片预览、构建文件、导出状态、深色、大字号和横屏。设备测试参考 [Android 12 验收记录](../../.scratch/android-12-detail/evidence/device.md)。用 `sendevent` 注入双指手势时，每个触点都要带压力值，并且不能与上一次相同，否则系统按悬停处理。
+
 ## 前台下载与核验
 
 详情页选择具体 APK，点「下载并核验」。从「我的 → 下载任务」可查看进度、取消或重试。需要同一次发布的完整核验依据和可信包名。缺少记录、选择过期或换仓时刷新详情重新选择。无官方摘要时保存实测值，展示「未校验」。清单读取失败、冲突与摘要不符分别阻止发布。签名证书指纹只描述归档，不能证明签名与已装版本兼容。
@@ -167,7 +189,7 @@ python tests/check_apk.py $apk x86_64
 
 ## 自动化与边界
 
-根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、外观与分组偏好、镜像及配额、GitHub 账号会话（`mobile_account`）与当前尝试的用户码复制和浏览器验证（`account_action`）、清单源与文档授权、目录浏览与发现、图标、本地收藏、私有 APK 下载、安装决策、结果读取与受管应用操作。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
+根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、外观与分组偏好、镜像及配额、GitHub 账号会话（`mobile_account`）与当前尝试的用户码复制和浏览器验证（`account_action`）、清单源与文档授权、目录浏览与发现、图标、本地收藏、私有 APK 下载、安装决策、结果读取与受管应用操作，以及 README、发布文件导出和系统交付（`hand_off`）。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
 
 以下浏览器对照在仓库根执行，需要 Python Playwright 和 Chromium。脚本拦截请求，只提供本地构建文件与种子固定响应。截图不证明原生安装、系统返回或 Android 联网。
 
