@@ -566,6 +566,33 @@ mod recent_tests {
         assert!(open_recent_view(&state, "bad id").is_err());
     }
 
+    /// Tauri 桌面端在前端实现同一规则，两边用同一份样例。
+    #[test]
+    fn masked_views_follow_the_contract_shared_with_the_tauri_frontend() {
+        let contract: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/recent-views-mask.json"
+        ))
+        .unwrap();
+        for case in contract["cases"].as_array().unwrap() {
+            let raw = case["mask"].as_object().map(|_| case["mask"].to_string());
+            let items = case["items"].as_array().unwrap().iter().map(|row| {
+                let id = row[0].as_str().unwrap();
+                let mut summary = crate::services::tests::sample_item(id).to_summary();
+                summary.core.id = id.into();
+                RecentlyViewedApp {
+                    summary,
+                    viewed_at: row[1].as_i64().unwrap(),
+                }
+            });
+            let shown: Vec<_> = RecentViewsMask::from_json(raw.as_deref())
+                .filter_items(items.collect())
+                .into_iter()
+                .map(|row| row.summary.core.id)
+                .collect();
+            assert_eq!(serde_json::json!(shown), case["shown"], "{}", case["name"]);
+        }
+    }
+
     #[test]
     fn clearing_and_opening_at_the_same_time_lose_neither() {
         let state = AppState::test_with(

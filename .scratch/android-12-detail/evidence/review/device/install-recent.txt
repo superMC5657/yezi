@@ -1,0 +1,4 @@
+7.2 recent ['Gopeed', 'Persepolis', 'Motrix', 'LocalSend']
+9.5 cleared None
+25.4 open Gopeed | 官方认证 |  | 使用 Go 与 Flutter 打造的现代全平台高速下载器，支持 HTTP、BT、磁力链与扩展插件。 |  | 版本 | v2.1.0 | 发布时间 | 2027-01-01 | 有效发布仓 | gopeedlab/gopeed | 收藏 | 刷新详
+28.8 opened again ['Gopeed']

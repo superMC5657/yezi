@@ -22,11 +22,16 @@ pub(super) fn validate_envelope(envelope: &tauri::ipc::Request<'_>) -> Reply<()>
 }
 
 #[cfg(target_os = "android")]
-pub(super) fn notify(app: &tauri::AppHandle) {
+pub(super) fn dispatch(app: &tauri::AppHandle, event: &str) {
     use tauri::Manager;
     if let Some(view) = app.get_webview_window("main") {
-        let _ = view.eval("window.dispatchEvent(new Event('yezi://downloads-changed'))");
+        let _ = view.eval(format!("window.dispatchEvent(new Event('{event}'))"));
     }
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn notify(app: &tauri::AppHandle) {
+    dispatch(app, "yezi://downloads-changed");
 }
 
 #[cfg_attr(target_os = "android", tauri::command)]

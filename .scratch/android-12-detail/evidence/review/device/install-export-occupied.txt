@@ -1,0 +1,20 @@
+6.4 before total 8
+-rw-rw---- 1 u0_a149 media_rw 18 2027-01-02 03:39 my-backup.bin
+608575b21fcf426f9f2a8fa767448148832dfe97bba60751ed2eeb79bbcc3c71  /sdcard/Download/my-backup.bin
+17.0 ready 已下载，尚未保存 | SHA-256 与发布方一致 | d8f7c6d2c37d0be31b62778f134b90a79ce7390d58c773f44ba0e87dc9295178 | 保存到… | 丢弃
+32.1 tapped (316, 1060, {'index': '0', 'text': 'my-backup.bin', 'resource-id': 'android:id/title', 'class': 'android.widget.TextView', 'package': 'com.android.documentsui', 'content-desc': '', 'checkable': 'false', 'checked': 'false', 'clickable': 'false', 'enabled': 'true', 'focusable': 'false', 'focused': 'false', 'scrollable': 'false', 'long-clickable': 'false', 'password': 'false', 'selected': 'false', 'bounds': '[196,1035][436,1086]', 'drawing-order': '2', 'hint': ''})
+39.4 name ['Downloads', 'Files in Downloads', 'Downloads', 'my-backup.bin', '18 B', '3:39\u202fAM', 'my-backup.bin', 'SAVE']
+47.3 system asks Overwrite my-backup.bin?
+52.5 occupied 已下载，尚未保存 | SHA-256 与发布方一致 | d8f7c6d2c37d0be31b62778f134b90a79ce7390d58c773f44ba0e87dc9295178 | 所选位置已有同名文件，没有改动它。请换一个名字或位置。 | 保存到… | 丢弃
+53.5 unchanged True total 8
+-rw-rw---- 1 u0_a149 media_rw 18 2027-01-02 03:39 my-backup.bin
+608575b21fcf426f9f2a8fa767448148832dfe97bba60751ed2eeb79bbcc3c71  /sdcard/Download/my-backup.bin
+66.4 picking saving
+67.1 stopped with the picker open 正在保存 | SHA-256 与发布方一致 | d8f7c6d2c37d0be31b62778f134b90a79ce7390d58c773f44ba0e87dc9295178 | 取消保存
+81.1 picked after stopping 已下载，尚未保存 | SHA-256 与发布方一致 | d8f7c6d2c37d0be31b62778f134b90a79ce7390d58c773f44ba0e87dc9295178 | 保存到… | 丢弃
+82.1 left behind total 8
+-rw-rw---- 1 u0_a149 media_rw 18 2027-01-02 03:39 my-backup.bin
+608575b21fcf426f9f2a8fa767448148832dfe97bba60751ed2eeb79bbcc3c71  /sdcard/Download/my-backup.bin
+84.3 private files/yezi/file-exports:
+total 0
+84.5 removed 

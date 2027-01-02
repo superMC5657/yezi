@@ -33,6 +33,8 @@ export interface ReadmePage {
   failure: FetchError | null;
   /** Not asked online yet, so an empty page does not mean there is no README. */
   unchecked: boolean;
+  /** The README of this host is never read. */
+  unsupported: boolean;
 }
 
 export const project = {

@@ -33,3 +33,14 @@ Status: needs-triage
 5. **通过。** 正文净化后渲染，没有脚本和内联事件，链接不能到达本地命令。图片经核心下载，请求不带访问令牌。没有插件工具栏。
 
 [提交与规格差别](../evidence/README.md) · [测试](../evidence/tests.md) · [设备](../evidence/device.md) · [截图](../evidence/visual.md)。
+
+### 2027-01-02 · Android 12 两轮评审与最终复验
+
+基线 `23bbd4fb`，最终产品 `f471c2a7`。五条验收维持**通过**，外链和复制不可用为模拟。
+
+- 失败原因与在线搜索、榜单使用同一组取值，匿名配额用尽已在设备上核对。
+- 有语言没读到时，写明哪些正文沿用本机副本。不完整的结果不写入数据库，Tauri 桌面也不再缓存。
+- 从「我的」打开的页面，README 可单独重试。
+- 只读取 GitHub 的 README。其他托管源写明暂不读取，并给出源码仓链接。
+
+[两轮评审与处理](../evidence/review/README.md) · [测试](../evidence/review/tests.txt) · [设备](../evidence/review/device.md) · [截图](../evidence/review/visual.md)。

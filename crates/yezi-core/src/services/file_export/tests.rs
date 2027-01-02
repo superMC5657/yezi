@@ -17,22 +17,27 @@ fn runtime(dir: &TempDir) -> Arc<CoreRuntime> {
 
 /// 存入一份详情和对应的原始发布响应。`id` 是构建资产编号，重传后会变化。
 fn publish(rt: &CoreRuntime, id: u64) {
+    publish_from(rt, id, APP, false);
+}
+
+fn publish_from(rt: &CoreRuntime, id: u64, repo: &str, private: bool) {
     let asset = json!({"id":id, "name":NAME, "size":BODY.len(),
-        "browser_download_url":format!("https://github.com/{APP}/releases/download/v9/{NAME}")});
+        "browser_download_url":format!("https://github.com/{repo}/releases/download/v9/{NAME}")});
     let detail: AppDetail = serde_json::from_value(json!({
         "id":APP, "name":"Tool", "owner":"acme", "repo":"tool",
-        "release":{"repo":APP,"id":"7","status":"available","asset_count":1,
+        "release":{"repo":repo,"id":"7","status":"available","asset_count":1,
             "asset_ids":{(NAME):id.to_string()}, "apk_checksums":{}},
         "icon":"", "icon_bg":"", "description":"", "stars":0, "forks":0, "license":"",
         "latest_version":"v9", "category":"dev", "category_name":"dev", "is_verified":false,
         "platforms":["windows"], "changelog":"", "readme_markdown":"", "cached_at":crate::now_secs(),
-        "releases":[]
+        "releases":[], "is_private":private
     }))
     .unwrap();
+    let (owner, name) = repo.split_once('/').unwrap();
     let db = rt.state.db().unwrap();
     db.save_app_detail(APP, &detail).unwrap();
     db.save_etag(
-        &crate::github::github_latest_release_endpoint("acme", "tool"),
+        &crate::github::github_latest_release_endpoint(owner, name),
         "\"fixture\"",
         &json!({"id":7,"tag_name":"v9","assets":[asset]}).to_string(),
         crate::now_secs(),
@@ -414,7 +419,7 @@ async fn files_of_a_private_repository_are_listed_but_cannot_be_exported() {
         .unwrap()
         .files
         .unwrap();
-    assert!(files.private && !files.incomplete && files.revision.is_none());
+    assert!(files.private && !files.incomplete);
     assert_eq!(files.files.len(), 1);
     assert!(files.files[0].key.is_none());
     assert_eq!(begin(&rt, earlier).err(), Some(STALE));
@@ -424,4 +429,57 @@ async fn files_of_a_private_repository_are_listed_but_cannot_be_exported() {
             .unwrap_err(),
         STALE
     );
+}
+
+#[tokio::test]
+async fn files_of_an_unproven_repository_leave_with_the_account() {
+    const BUILDS: &str = "acme/builds";
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    let mut item = crate::services::tests::sample_item(APP);
+    item.release_repo = Some(BUILDS.into());
+    rt.state
+        .catalog
+        .apply_remote_manifest(&rt.state.db().unwrap(), &[item], None)
+        .unwrap();
+    publish_from(&rt, 12, BUILDS, true);
+    let task = download(&rt, 1, UNPROVEN).await;
+    assert_eq!(
+        (task.status, task.release_repo.as_str()),
+        (Status::Ready, BUILDS)
+    );
+    assert!(!serde_json::to_string(&task).unwrap().contains("account"));
+    let dir = private(&rt, &task);
+    assert!(dir.exists());
+    let before = rt.file_exports().await.unwrap().revision;
+    rt.state.signals.replace_oauth_session(None);
+    let after = rt.file_exports().await.unwrap();
+    assert!(after.tasks.is_empty() && after.revision > before);
+    assert!(!dir.exists());
+    // 正在下载的同样停止，晚到的结果不会让它重新出现。
+    let (mut attempt, source) = begin(&rt, request(&rt, 2).await).unwrap();
+    rt.state.signals.replace_oauth_session(None);
+    assert!(rt.file_exports().await.unwrap().tasks.is_empty());
+    let result = attempt
+        .run(source, std::future::ready(UNPROVEN), transfer)
+        .await;
+    let dir = attempt.dir.clone();
+    attempt.finish(result);
+    assert!(rt.file_exports().await.unwrap().tasks.is_empty());
+    assert!(!dir.exists());
+}
+
+#[tokio::test]
+async fn a_document_with_content_is_refused_and_the_file_can_go_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(&dir);
+    publish(&rt, 12);
+    let task = download(&rt, 1, UNPROVEN).await;
+    let row = save_with(&rt, &task.attempt_id, Some(SaveReceipt::Occupied)).await;
+    assert_eq!(
+        (row.status, row.reason),
+        (Status::Ready, Some("target_occupied"))
+    );
+    let row = save_with(&rt, &task.attempt_id, saved(BODY)).await;
+    assert_eq!((row.status, row.reason), (Status::Saved, None));
 }

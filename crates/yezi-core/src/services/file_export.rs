@@ -78,6 +78,9 @@ struct Task {
     sha256: Option<String>,
     digest: Digest,
     reason: Option<&'static str>,
+    /// 登录时读取、不能证明公开的发布仓。记录所属的账号会话，会话结束后任务一并消失。
+    #[serde(skip)]
+    account: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -100,8 +103,13 @@ pub struct ExportFile {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum SaveReceipt {
-    Saved { bytes: u64, sha256: String },
+    Saved {
+        bytes: u64,
+        sha256: String,
+    },
     Cancelled,
+    /// 用户选了已有内容的文档，没有改动它。
+    Occupied,
     Unwritable,
     NoSpace,
     Unavailable,
@@ -203,7 +211,24 @@ impl Registry {
             }
             *guard = Some(Self::default());
         }
-        f(guard.as_mut().expect("initialized registry"))
+        let registry = guard.as_mut().expect("initialized registry");
+        registry.forget_other_accounts(state);
+        f(registry)
+    }
+
+    fn forget_other_accounts(&mut self, state: &AppState) {
+        let current = state.signals.auth_generation();
+        let gone = |task: &Task| {
+            task.account.is_some_and(|account| account != current) && task.status != Status::Saving
+        };
+        while let Some(i) = self.tasks.iter().position(gone) {
+            let id = self.tasks.remove(i).attempt_id;
+            if let Some(signal) = self.running.remove(&id) {
+                signal.send_replace(true);
+            }
+            discard(&root(state).join(id));
+            self.revision += 1;
+        }
     }
 
     fn snapshot(&self) -> ExportSnapshot {
@@ -263,6 +288,7 @@ impl Registry {
             sha256: None,
             digest: Digest::Pending,
             reason: None,
+            account: source.unproven.then(|| state.signals.auth_generation()),
         };
         let (sender, stop) = watch::channel(false);
         self.running.insert(id, sender);
@@ -565,6 +591,7 @@ async fn save<F: Future<Output = Option<SaveReceipt>>>(
             }
             Some(SaveReceipt::Saved { .. }) => (Status::Ready, Some("save_incomplete")),
             Some(SaveReceipt::Cancelled) => (Status::Ready, None),
+            Some(SaveReceipt::Occupied) => (Status::Ready, Some("target_occupied")),
             Some(SaveReceipt::Unwritable) => (Status::Ready, Some("target_unwritable")),
             Some(SaveReceipt::NoSpace) => (Status::Ready, Some("target_no_space")),
             Some(SaveReceipt::Unavailable) => (Status::Ready, Some("picker_unavailable")),

@@ -1,0 +1,2 @@
+21.9 at the top [['', False], ['', False], ['', False], ['', False]]
+24.5 in view [['qBittorrent', True], ['Motrix', True], ['yt-dlp', True], ['Persepolis', True]]

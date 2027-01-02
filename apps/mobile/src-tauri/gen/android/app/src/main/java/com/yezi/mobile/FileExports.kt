@@ -20,6 +20,13 @@ private val exports = Executors.newSingleThreadExecutor()
 
 internal class ExportCancelled : Exception()
 
+/** The user picked a document that already has content. Opening it for writing would empty it first. */
+internal class ExportOccupied : Exception()
+
+internal fun requireEmpty(existingSize: Long?) {
+    if (existingSize != null && existingSize > 0) throw ExportOccupied()
+}
+
 /** [save] is the core's number for this one save, so stopping it never stops a later one. */
 internal data class ExportTarget(val attempt: String, val name: String, val size: Long, val save: Long) {
     init {
@@ -47,16 +54,18 @@ internal fun copyExport(input: InputStream, out: OutputStream, size: Long, cance
 
 internal fun exportFailure(error: Throwable): String = when {
     error is ExportCancelled -> "cancelled"
+    error is ExportOccupied -> "occupied"
     generateSequence(error) { it.cause }.take(8)
         .any { it is ErrnoException && it.errno == OsConstants.ENOSPC } -> "no_space"
     else -> "unwritable"
 }
 
 /**
- * Before writing starts, only a document known to be empty may be removed. A provider that reports no
- * size may be pointing at a document the user already had.
+ * A document that had content is never written, so it is never removed either. When the provider tells
+ * neither size nor content, only what this save has started to write may go.
  */
-internal fun shouldDiscard(started: Boolean, existingSize: Long?) = started || existingSize == 0L
+internal fun shouldDiscard(started: Boolean, existingSize: Long?) =
+    if (existingSize == null) started else existingSize == 0L
 
 /** Saves the user stopped. The request may arrive before, while or after the bridge handles that save. */
 internal class StoppedSaves {
@@ -131,6 +140,7 @@ internal class FileExports(private val activity: MainActivity) {
         var started = false
         try {
             if (stopped.has(target)) throw ExportCancelled()
+            requireEmpty(existing)
             val source = File(activity.filesDir, "yezi/file-exports/${target.attempt}/ready.bin")
             val sha256 = source.inputStream().use { input ->
                 checkNotNull(resolver.openOutputStream(uri, "wt")).use { out ->
@@ -154,6 +164,11 @@ internal class FileExports(private val activity: MainActivity) {
         resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
             if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null
         }
+    } catch (_: Exception) {
+        null
+    } ?: try {
+        // Some providers leave the size out. One byte is enough to know that the document is not new.
+        resolver.openInputStream(uri)?.use { if (it.read() == -1) 0L else 1L }
     } catch (_: Exception) {
         null
     }

@@ -5,6 +5,7 @@ import {
 } from '../../tauri/src/components/AppDetailModal/readmeRender';
 import { fetchReason, formatCheckedAt } from './format';
 import { Loading, Notice } from './components';
+import { ExternalLink } from './ExternalLink';
 import type { Gallery } from './ImagePreview';
 import { Markdown } from './Markdown';
 import { project, type ReadmePage } from './project';
@@ -55,10 +56,10 @@ function Outline({ headings, jump }: { headings: { id: string; title: string; le
   </>;
 }
 
-export function Readme({ readme, online, settled, language, setLanguage, openImage }: {
+export function Readme({ readme, online, source, language, setLanguage, openImage }: {
   readme: ReturnType<typeof useReadme>; online: boolean;
-  /** False while the detail that may carry the text is still loading. */
-  settled: boolean;
+  /** Address of the source repository. */
+  source: string;
   /** The choice made on this page. Otherwise the text follows the language of the app. */
   language?: string; setLanguage: (language: string) => void; openImage: (gallery: Gallery) => void;
 }) {
@@ -71,7 +72,6 @@ export function Readme({ readme, online, settled, language, setLanguage, openIma
   const shown = useRef(next);
   if (!next.pending) shown.current = next;
   const { html, headings } = shown.current;
-  const waiting = loading || !settled;
   const reason = failed ? t('读取失败', 'Could not load it') : page?.failure && fetchReason[page.failure]();
 
   return <section aria-labelledby="readme-title" className="readme-page">
@@ -83,7 +83,7 @@ export function Readme({ readme, online, settled, language, setLanguage, openIma
           onClick={() => setLanguage(row.lang)}>{languageName(row.lang)}</button>)}
       </div>}
     </div>
-    {!waiting && reason && <Notice retry={retry} subject="README">
+    {!loading && reason && <Notice retry={retry} subject="README">
       {t('未能更新 README：', 'README was not updated: ')}{reason}{t('。', '.')}
       {variant && shownCopy(page!, variant, failed)}
     </Notice>}
@@ -92,7 +92,8 @@ export function Readme({ readme, online, settled, language, setLanguage, openIma
         jump={id => { if (body.current) jumpToReadme(body.current, id); }} />}
       {!html && next.pending ? <Loading>{shared('document', 'loading_doc')}</Loading>
         : <Markdown html={html} appId={page!.app_id} online={online} openImage={openImage} body={body} />}
-    </> : waiting ? <Loading>{shared('document', 'loading_doc')}</Loading>
+    </> : loading ? <Loading>{shared('document', 'loading_doc')}</Loading>
+      : page?.unsupported ? <p className="caption">{t('叶子暂不读取此托管源的 README，请在源码仓查看：', 'YeZi doesn\'t read READMEs from this host yet. See the source repository: ')}<ExternalLink url={source}>{page.host}</ExternalLink></p>
       : !reason && <p className="caption">{page?.unchecked
         ? t('README 尚未缓存，联网后可刷新。', 'No saved README yet. Connect to the internet to refresh.')
         : t('仓库没有 README', 'This repository has no README')}</p>}

@@ -83,7 +83,7 @@ export function useDetailReadme(opts: {
   }, [cacheKey, uiLang]);
 
   // 变体拉取：AppDetail 自带 / 内存缓存命中（30min 内）直接复用，不调接口；
-  // 空结果不入缓存（避免瞬时超时或限流在 30min 内持续锁死语言切换）；
+  // 空结果和没有读全的结果不入缓存（避免瞬时超时或限流在 30min 内持续锁死语言切换）；
   // 手动强制刷新完成后穿透缓存重拉；语言切换只改 activeMarkdown，不进此 effect。
   useEffect(() => {
     let cancelled = false;
@@ -129,14 +129,15 @@ export function useDetailReadme(opts: {
         const res = (await (tauriApi as unknown as {
           getReadmeVariants?: (id: string, forceRefresh?: boolean) => Promise<unknown>;
         }).getReadmeVariants?.(cacheKey, forceBypass)) as
-          | { variants?: ReadmeVariant[] }
+          | { variants?: ReadmeVariant[]; failure?: string }
           | ReadmeVariant[]
           | null
           | undefined;
         if (cancelled) return;
         const list = normalizeReadmeVariants(res);
         setVariants(list);
-        if (list.length > 0) {
+        const incomplete = !!res && 'failure' in res && !!res.failure;
+        if (list.length > 0 && !incomplete) {
           rememberVariants(cacheKey, { variants: list, mtime: Date.now() });
         }
       } catch {

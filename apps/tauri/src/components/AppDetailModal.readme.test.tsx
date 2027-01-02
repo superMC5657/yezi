@@ -14,7 +14,7 @@ const hooks = vi.hoisted(() => ({
 
   getReadmeVariants: vi.fn(async (_id: string, _forceRefresh?: boolean) => ({
     variants: [] as { lang: string; path: string; markdown: string }[],
-  })),
+  }) as { variants: { lang: string; path: string; markdown: string }[]; failure?: string }),
 }));
 
 vi.mock('../services/api', () => {
@@ -395,6 +395,23 @@ describe('readme characterization (real AppDetailModal path)', () => {
       expect(hooks.getReadmeVariants).toHaveBeenCalledTimes(2);
       expect(second.container.querySelector('.readme-markdown-body')?.innerHTML).toContain('中文自述');
     });
+  });
+
+  it('shows a partial read but reads again on next open', async () => {
+    const en = { lang: 'en-US', path: 'README.md', markdown: '# English Readme' };
+    hooks.getReadmeVariants
+      .mockResolvedValueOnce({ variants: [en], failure: 'unavailable' })
+      .mockResolvedValueOnce({ variants: [{ lang: 'zh-CN', path: 'README.zh-CN.md', markdown: '# 中文自述' }, en] });
+    const app = { ...fixtureApp('# Default'), id: 'superMC5657/partial' };
+    const open = () => render(
+      <AppDetailModal app={app} isInstalled={false} platformLoading={false} onClose={() => {}} onInstall={async () => {}} onLaunch={() => {}} />,
+    );
+    const first = open();
+    await waitFor(() => expect(first.container.querySelector('.readme-markdown-body')?.innerHTML).toContain('English Readme'));
+    first.unmount();
+    const second = open();
+    await waitFor(() => expect(second.container.querySelector('.readme-markdown-body')?.innerHTML).toContain('中文自述'));
+    expect(hooks.getReadmeVariants).toHaveBeenCalledTimes(2);
   });
 
   it('bypasses cached variants and re-fetches after manual refresh completes', async () => {

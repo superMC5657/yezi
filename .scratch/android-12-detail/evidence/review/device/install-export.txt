@@ -1,0 +1,18 @@
+32.9 正在下载 | 0 B / 4.0 MB | 取消下载
+37.0 ready 已下载，尚未保存 | SHA-256 与发布方一致 | d8f7c6d2c37d0be31b62778f134b90a79ce7390d58c773f44ba0e87dc9295178 | 保存到… | 丢弃
+44.0 while picking 正在保存 | SHA-256 与发布方一致 | d8f7c6d2c37d0be31b62778f134b90a79ce7390d58c773f44ba0e87dc9295178 | 取消保存
+50.5 picker cancelled: 已下载，尚未保存 | SHA-256 与发布方一致 | d8f7c6d2c37d0be31b62778f134b90a79ce7390d58c773f44ba0e87dc9295178 | 保存到… | 丢弃
+68.4 test-refuse : 已下载，尚未保存 | SHA-256 与发布方一致 | d8f7c6d2c37d0be31b62778f134b90a79ce7390d58c773f44ba0e87dc9295178 | 所选位置无法写入，请选择其他位置。 | 保存到… | 丢弃
+87.8 test-full : 已下载，尚未保存 | SHA-256 与发布方一致 | d8f7c6d2c37d0be31b62778f134b90a79ce7390d58c773f44ba0e87dc9295178 | 所选位置无法写入，请选择其他位置。 | 保存到… | 丢弃
+89.3 provider --------- beginning of main
+01-02 03:35:17.400  3726  3734 I refusing: open refuse/LocalSend-CLI-1.19.1-macos-arm-64.tar.gz wt
+01-02 03:35:17.516  3726  3734 I refusing: deleted refuse/LocalSend-CLI-1.19.1-macos-arm-64.tar.gz
+01-02 03:35:36.584  3726  3872 I refusing: open full/LocalSend-CLI-1.19.1-macos-arm-64.tar.gz wt
+01-02 03:35:36.615  3726  3872 I refusing: deleted full/LocalSend-CLI-1.19.1-macos-arm-64.tar.gz
+111.6 saved: 已保存到所选位置 | SHA-256 与发布方一致 | d8f7c6d2c37d0be31b62778f134b90a79ce7390d58c773f44ba0e87dc9295178
+112.7 file total 4056
+-rw-rw---- 1 u0_a149 media_rw 4149129 2027-01-02 03:35 LocalSend-CLI-1.19.1-macos-arm-64.tar.gz
+d8f7c6d2c37d0be31b62778f134b90a79ce7390d58c773f44ba0e87dc9295178  /sdcard/Download/LocalSend-CLI-1.19.1-macos-arm-64.tar.gz
+112.8 private files/yezi/file-exports:
+total 0
+112.9 installs [] downloads []

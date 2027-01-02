@@ -496,11 +496,10 @@ async fn delayed_detail(tag: &'static str, variants: bool, republished: bool) {
         },
         async {
             if variants {
-                crate::repositories::detail_service::resolve_readme_variants(
-                    &state, sources, "org/a", false,
-                )
-                .await
-                .unwrap()
+                crate::repositories::detail_service::resolve_readme(&state, sources, "org/a", false)
+                    .await
+                    .unwrap()
+                    .variants
             } else {
                 Vec::new()
             }

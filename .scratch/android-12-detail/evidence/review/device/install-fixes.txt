@@ -1,0 +1,7 @@
+25.3 opened from mine []
+27.5 failed ['未能更新 README：网络不可用。当前显示 1/2 03:34 保存的正文。 | 重试'] ['正在读取发布信息…', '未能更新 README：网络不可用。当前显示 1/2 03:34 保存的正文。 | 重试']
+30.0 after retry ['部分图片未能加载 | 重试']
+35.7 issue -> Intent { act=android.intent.action.VIEW cat=[android.intent.category.BROWSABLE] dat=https://github.com/localsend/localsend/issues/new?title=%E3%80%90%E5%8F%8D%E9%A6%88%E3%80%91LocalSend%20v1.19.1&body=%23%23%20%E7%8E%AF%E5%A2%83%0A-%20%E5%8F%B6%E5%AD%90%EF%BC%9AAndroid%0A-%20%E5%BA%94%E7%94%A8%E7%89%88%E6%9C%AC%EF%BC%9Av1.19.1%0A%0A%23%23%20%E9%97%AE%E9%A2%98%E6%8F%8F%E8%BF%B0%0A%0A%23%23%20%E5%A4
+38.2 other host {'app_id': 'codeberg:forgejo/forgejo', 'owner': 'forgejo', 'repo': 'forgejo', 'host': 'codeberg.org', 'variants': [], 'kept': [], 'failure': None, 'unchecked': False, 'unsupported': True}
+40.5 detail ['available', 'v17.0.5', 'export', None, 3, 3]
+40.5 row ['export']

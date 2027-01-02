@@ -1,0 +1,5 @@
+17.3 platform 
+51.0 actions ['localsend/localsend', '取消收藏', '刷新详情', '登录 GitHub', 'LocalSend-1.19.1-android-x64.apk x86_64 · 匹配设备架构 · 推荐 已选', 'LocalSend-1.19.1-android-google-play.apk 未标明架构 · 待检查 选用', '核验详情', '构建文件 22', 'localsend', 'localsend/localsend']
+54.4 ['来自 \nlocalsend/localsend · v1.19.1', '仅下载会把文件保存到你选择的位置，不会安装。'] 22
+55.5 apk_installs {'enabled': False, 'global_install_permission': False, 'revision': 0, 'installs': [], 'installed': []}
+55.5 start_apk_download rejected ['invalid args `request` for command `start_apk_download`: command start_apk_download missing required key request']

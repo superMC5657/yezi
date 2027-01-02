@@ -553,15 +553,18 @@ pub async fn get_readme_variants(
 ) -> crate::AppResult<ReadmeVariantsResponse> {
     // 归一化入站 id；未知标识直接拒绝，避免触碰网络。
     let clean_id = crate::services::require_app_id(&app_id)?;
-    let variants = state
-        .scope(detail_service::resolve_readme_variants(
+    let fetched = state
+        .scope(detail_service::resolve_readme(
             state,
             DetailSources::default(),
             &clean_id,
             force_refresh,
         ))
         .await?;
-    Ok(ReadmeVariantsResponse { variants })
+    Ok(ReadmeVariantsResponse {
+        variants: fetched.variants,
+        failure: fetched.failure,
+    })
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

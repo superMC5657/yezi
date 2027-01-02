@@ -385,6 +385,11 @@ export function detectHostArch(userAgent?: string): HostArch {
   return 'x86_64';
 }
 
+/** 仓库的 Issues 新建页，带预填的标题和正文。 */
+export function buildIssueUrl(repoUrl: string, title: string, body: string) {
+  return `${repoUrl}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`;
+}
+
 /** 构造仓库网页地址，缺失 `owner` 或 `repo` 返回空串。 */
 export function buildAppRepoUrl(app: {
   forge_host?: string | null;

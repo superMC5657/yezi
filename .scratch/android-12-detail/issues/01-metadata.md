@@ -33,3 +33,15 @@ Status: needs-triage
 图标来源只对未收录项目开放，与桌面相同。没有其他来源时写明「没有其他可用图标」。开发者主页和关注属于 [13-04](../../android-13-library/issues/04-profile.md)。
 
 [提交与规格差别](../evidence/README.md) · [测试](../evidence/tests.md) · [设备](../evidence/device.md) · [截图](../evidence/visual.md)。
+
+### 2027-01-02 · Android 12 两轮评审与最终复验
+
+基线 `23bbd4fb`，最终产品 `f471c2a7`。四条验收维持**通过**，iOS 为宿主模拟。
+
+- 图标来源在「我的」和离线时也可查看，读取失败可重试。手动选择的图标只在当前目录和账号内有效。
+- 相似项目、最近浏览读取失败时有提示和重试。未收录项目的详情入库后重新读取相似项目。
+- 列表显示「有适用 APK」或「仅下载」，与详情由同一规则得出，其他托管源相同。
+- 项目信息增加「问题反馈」，与桌面使用同一地址。
+- 退出或换号后，未收录和本地收录的项目只留仓库坐标，再重新读取。
+
+[两轮评审与处理](../evidence/review/README.md) · [测试](../evidence/review/tests.txt) · [设备](../evidence/review/device.md) · [截图](../evidence/review/visual.md)。

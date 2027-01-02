@@ -30,6 +30,8 @@ export type FeedPageRaw = {
 
 export interface ReadmeVariantsResult {
   variants: ReadmeVariant[];
+  /** 有语言没有读到的原因。结果不完整，不能缓存。 */
+  failure?: string;
 }
 
 /** 平台轻量回填结果；`is_stale` 为 true 时视为降级数据，不能确认 Other。 */

@@ -19,7 +19,7 @@ const wild: CatalogRow = { ...alpha, id: 'someone/wild', name: 'wild', source: '
 const rows: Record<string, CatalogRow> = { [alpha.id]: alpha, [beta.id]: beta, [wild.id]: wild };
 
 const file = (name: string, patch: Partial<ReleaseFile> = {}): ReleaseFile => ({
-  key: 'key-' + name, name, size: 2048, platform: 'android', arch: 'arm64', kind: 'apk', digest: 'published', ...patch,
+  key: 'key-' + name, name, size: 2048, platform: 'android', arch: 'arm64', digest: 'published', ...patch,
 });
 function detailOf(id: string, patch: Partial<Detail> = {}): Detail {
   const [owner, repo] = id.split('/');
@@ -28,14 +28,14 @@ function detailOf(id: string, patch: Partial<Detail> = {}): Detail {
     changelog: 'Notes ' + repo, has_apk: true, is_stale: false, cached_at: 1,
     project: { name: rows[id].name, owner, repo, forge: 'github', forge_host: 'github.com', homepage: 'https://' + repo + '.example', license: 'MIT',
       stars: 1234, forks: 5, category: 'network', verified: true, cataloged: rows[id].cataloged !== false, source: 'remote', alternatives: [], platforms: ['android', 'ios'] },
-    files: { page: `https://github.com/${id}/releases/tag/v1`, revision: 'r', incomplete: false, files: [
-      file(repo + '-arm64.apk'), file(repo + '-config.apks', { kind: 'archive' }), file(repo + '.ipa', { platform: 'ios', arch: null, size: null, digest: 'absent' }),
+    files: { page: `https://github.com/${id}/releases/tag/v1`, incomplete: false, files: [
+      file(repo + '-arm64.apk'), file(repo + '-config.apks'), file(repo + '.ipa', { platform: 'ios', arch: null, size: null, digest: 'absent' }),
     ] },
     ...patch,
   };
 }
 const text = (repo: string, zh = true): ReadmePage => ({
-  app_id: 'org/' + repo, owner: 'org', repo, host: 'github.com', kept: [], failure: null, unchecked: false,
+  app_id: 'org/' + repo, owner: 'org', repo, host: 'github.com', kept: [], failure: null, unchecked: false, unsupported: false,
   variants: [...zh ? [{ lang: 'zh-CN', path: 'README_zh.md', markdown: `# ${repo} 中文\n\n正文` }] : [],
     { lang: 'en-US', path: 'README.md', markdown: `# ${repo} English\n\nBody` }],
 });
@@ -350,6 +350,49 @@ it('asks once per explicit refresh, including the README', async () => {
   expect(sent(CMD.readme).filter(args => args.mode === 'refresh')).toHaveLength(1);
 });
 
+it('sends another refresh when the README is retried on a page that reads nothing by itself', async () => {
+  let broken = true;
+  readme = async (_, mode) => mode === 'cached' ? { ...text('alpha'), variants: [], unchecked: true }
+    : broken ? { ...text('alpha'), variants: [], failure: 'network' } : text('alpha');
+  history.replaceState({ tab: 'mine', app: alpha }, '');
+  render(<App />);
+  await main().findByText(/README 尚未缓存/);
+  expect(sent(CMD.readme).every(args => args.mode === 'cached')).toBe(true);
+  tap('刷新详情');
+  await main().findByText(/未能更新 README：网络不可用/);
+  broken = false;
+  tap('重试 README');
+  await main().findByText('alpha 中文');
+  expect(sent(CMD.readme).filter(args => args.mode !== 'cached').map(args => args.mode)).toEqual(['refresh', 'refresh']);
+});
+
+it('points to the source repository where the README of a host is never read', async () => {
+  const tool: CatalogRow = { ...wild, id: 'codeberg:acme/tool', name: 'Tool', forge: 'codeberg' };
+  rows[tool.id] = tool;
+  detail = async id => detailOf(id, { project: { ...detailOf(alpha.id).project!, name: 'Tool', owner: 'acme', repo: 'tool', forge: 'codeberg', forge_host: 'codeberg.org', cataloged: false } });
+  readme = async id => ({ ...text('tool'), app_id: id, owner: 'acme', host: 'codeberg.org', variants: [], unsupported: true });
+  show(tool);
+  render(<App />);
+  await main().findByText(/暂不读取此托管源的 README/);
+  expect(main().queryByText('仓库没有 README')).toBeNull();
+  tap('codeberg.org');
+  await waitFor(() => expect(sent(CMD.handOff)).toEqual([{ item: { link: 'https://codeberg.org/acme/tool' } }]));
+});
+
+it.each([installAndroid, ios])('opens a filled-in issue in the source repository where links can leave the app', async platform => {
+  capabilities = platform;
+  show(alpha);
+  render(<App />);
+  await main().findByText('alpha 中文');
+  if (!platform.open_links) return expect(main().queryByText('问题反馈')).toBeNull();
+  tap('在源码仓提交');
+  await waitFor(() => expect(sent(CMD.handOff)).toHaveLength(1));
+  const link = new URL((sent(CMD.handOff)[0].item as { link: string }).link);
+  expect(link.origin + link.pathname).toBe('https://github.com/org/alpha/issues/new');
+  expect(link.searchParams.get('title')).toContain('v-alpha');
+  expect(link.searchParams.get('body')).toContain('Android');
+});
+
 const rich = `# Guide
 
 [Jump](#usage) [Docs](docs/guide.md) [Bad](javascript:alert(1)) [Market](market://details?id=x) [Broken](http://[bad) [Mail](mailto:team@example.com)
@@ -594,7 +637,7 @@ it('never offers a mismatched file and asks again after the release changed', as
   await main().findByText('文件 SHA-256 与发布方不符，文件已删除。');
   expect(main().queryByRole('button', { name: '保存到…' })).toBeNull();
   // The same file name from another release is another file.
-  current = { ...current, release_repo: 'org/moved', version: 'v2', files: { ...current.files!, revision: 'r2', files: [file('alpha-arm64.apk', { key: 'moved' })] } };
+  current = { ...current, release_repo: 'org/moved', version: 'v2', files: { ...current.files!, files: [file('alpha-arm64.apk', { key: 'moved' })] } };
   setTask({ status: 'ready', received: 2048, sha256: 'f'.repeat(64), digest: 'unverified' });
   await exportsChanged();
   tap('刷新详情');
@@ -632,6 +675,29 @@ it('names a rejected export request and keeps the file available', async () => {
   tap('仅下载 alpha.ipa');
   await main().findByText('设备可用空间不足，请释放空间后重试。');
   expect(screen.getByRole('button', { name: '仅下载 alpha.ipa' }).hasAttribute('disabled')).toBe(false);
+});
+
+it('leaves an existing document alone and offers another place', async () => {
+  setTask({ status: 'ready', received: 2048, sha256: 'f'.repeat(64), digest: 'verified', reason: 'target_occupied' });
+  show(alpha);
+  render(<App />);
+  await main().findByText('所选位置已有同名文件，没有改动它。请换一个名字或位置。');
+  expect(main().getByRole('button', { name: '保存到…' })).toBeTruthy();
+});
+
+it('reads the exported files again when the account changes', async () => {
+  let generation = 1;
+  const fallback = call.getMockImplementation()!;
+  call.mockImplementation(async (name, args) => name === CMD.account
+    ? { status: 'anonymous', generation, attempt: 0, flow: 'idle' } : fallback(name, args));
+  setTask({ status: 'ready', received: 2048, sha256: 'f'.repeat(64), digest: 'verified' });
+  show(alpha);
+  render(<App />);
+  await main().findByRole('button', { name: '保存到…' });
+  // The core drops what only the former account could prove, without an event of its own.
+  tasks = []; revision++; generation = 2;
+  await act(async () => { window.dispatchEvent(new Event('yezi://account-changed')); });
+  await waitFor(() => expect(main().queryByRole('button', { name: '保存到…' })).toBeNull());
 });
 
 it('sends files of a private repository to the release page', async () => {
@@ -732,8 +798,8 @@ it('says when recent views could not be read and reads them again', async () => 
   expect(section.getByText('Beta')).toBeTruthy();
 });
 
-it.each(['page', 'download task'])('leaves only the coordinates of a project outside the catalog after sign-out, opened from a %s', async from => {
-  const secret: CatalogRow = { ...wild, name: 'Secret name', description: 'Secret words' };
+it.each(['page', 'download task', 'local library'])('leaves only the coordinates of a project outside the catalog after sign-out, opened from a %s', async from => {
+  const secret: CatalogRow = { ...wild, name: 'Secret name', description: 'Secret words', ...from === 'local library' && { source: 'local', cataloged: true } };
   const fallback = call.getMockImplementation()!;
   let generation = 1;
   call.mockImplementation(async (name, args) => {
@@ -749,7 +815,7 @@ it.each(['page', 'download task'])('leaves only the coordinates of a project out
     return detailOf(id, { description: 'Secret words', version: 'v-secret', changelog: 'Secret notes' });
   };
   readme = async id => generation > 1 ? { ...text('wild'), app_id: id, variants: [], unchecked: true } : { ...text('wild'), app_id: id };
-  if (from === 'page') {
+  if (from !== 'download task') {
     history.replaceState({ tab: 'discover', app: secret, reader: 1 }, '');
     render(<App />);
   } else {

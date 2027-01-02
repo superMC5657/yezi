@@ -18,6 +18,8 @@ pub struct ReadmePage {
     pub failure: Option<FetchErrorKind>,
     /// 尚未联网确认，不能据此判断仓库没有 README。
     pub unchecked: bool,
+    /// 目前只读取 GitHub 的 README，其他托管源的正文要到源码仓查看。
+    pub unsupported: bool,
 }
 
 pub(crate) async fn read_readme(
@@ -56,10 +58,13 @@ pub(super) async fn read_from(
         variants: Vec::new(),
         kept: Vec::new(),
         failure: None,
-        unchecked: mode == BrowseMode::Cached,
+        unchecked: github && mode == BrowseMode::Cached,
+        unsupported: !github,
     };
-    // 其他托管源的正文随详情读取，没有单独的语言变体。
-    if mode != BrowseMode::Cached && github {
+    if !github {
+        return Ok(page);
+    }
+    if mode != BrowseMode::Cached {
         let refresh = mode == BrowseMode::Refresh;
         let request = state.scope(Box::pin(detail_service::resolve_readme(
             state,

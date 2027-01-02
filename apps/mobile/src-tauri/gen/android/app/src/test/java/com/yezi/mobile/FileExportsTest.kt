@@ -35,11 +35,15 @@ class FileExportsTest {
     }
 
     @Test
-    fun onlyRemovesDocumentsKnownToBeEmptyOrAlreadyTruncated() {
-        assertFalse(shouldDiscard(started = false, existingSize = null))
-        assertTrue(shouldDiscard(started = false, existingSize = 0))
-        assertFalse(shouldDiscard(started = false, existingSize = 12))
-        assertTrue(shouldDiscard(started = true, existingSize = 12))
+    fun neverWritesToOrRemovesADocumentThatHadContent() {
+        assertEquals("occupied", exportFailure(assertThrows(ExportOccupied::class.java) { requireEmpty(12) }))
+        requireEmpty(0)
+        requireEmpty(null)
+        for (started in listOf(false, true)) {
+            assertFalse(shouldDiscard(started, existingSize = 12))
+            assertTrue(shouldDiscard(started, existingSize = 0))
+            assertEquals(started, shouldDiscard(started, existingSize = null))
+        }
     }
 
     @Test

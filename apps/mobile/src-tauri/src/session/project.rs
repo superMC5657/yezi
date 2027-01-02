@@ -1,5 +1,5 @@
 //! Project pages: similar apps, recent views, icons, README text and the handoffs out of the WebView.
-use super::{browse::image_data, AppRow, Platform, Reply, Session, SessionState};
+use super::{browse::image_data, AppRow, Platform, Reply, SessionState};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -323,6 +323,7 @@ async fn deliver<F: Future<Output = Option<Value>>>(
 
 #[cfg(all(test, not(target_os = "android")))]
 pub(super) mod tests {
+    use super::super::Session;
     use super::*;
     use std::cell::RefCell;
 

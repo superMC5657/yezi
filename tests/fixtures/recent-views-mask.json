@@ -1,0 +1,9 @@
+{
+  "cases": [
+    {"name": "no mask keeps everything in order", "mask": null, "items": [["acme/a", 1000], ["acme/b", 900]], "shown": ["acme/a", "acme/b"]},
+    {"name": "only views after the clear remain", "mask": {"clearedAtSec": 1005, "reopenedAt": {}}, "items": [["acme/c", 1006], ["acme/b", 1005], ["acme/a", 1000]], "shown": ["acme/c"]},
+    {"name": "a reopened project comes back first, whatever its case", "mask": {"clearedAtSec": 1010, "reopenedAt": {"acme/a": 1020000}}, "items": [["acme/c", 1015], ["Acme/A", 1000], ["acme/b", 950]], "shown": ["Acme/A", "acme/c"]},
+    {"name": "a later view outranks an earlier reopen", "mask": {"clearedAtSec": 1010, "reopenedAt": {"acme/a": 1012000}}, "items": [["acme/a", 1000], ["acme/c", 1015]], "shown": ["acme/c", "acme/a"]},
+    {"name": "equal times keep the given order", "mask": {"clearedAtSec": 1010, "reopenedAt": {"acme/a": 1015000}}, "items": [["acme/c", 1015], ["acme/a", 1000]], "shown": ["acme/c", "acme/a"]}
+  ]
+}

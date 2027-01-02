@@ -47,9 +47,9 @@ window.__TAURI_INTERNALS__ = {
       case 'browse_detail': return {app_id:args.appId, release_repo:args.appId, status:'available',
           cached_at:1, version:'v1', changelog:'Fixture', has_apk:false};
       case 'recent_views': return [];
-      case 'confirmed_icons': return args.appIds.map(() => null);
+      case 'confirmed_icons': case 'app_actions': return args.appIds.map(() => null);
       case 'similar_apps': return {target_id:args.appId, items:[]};
-      case 'readme_page': return {app_id:args.appId, owner:'', repo:'', host:'github.com', variants:[], cached_at:null, failure:null, unchecked:false};
+      case 'readme_page': return {app_id:args.appId, owner:'', repo:'', host:'github.com', variants:[], kept:[], failure:null, unchecked:false, unsupported:false};
       case 'network_settings': return {generation:'1',proxy:'direct',active_mirror:'direct',quotas:[]};
       case 'catalog_sources': return {revision:1, sources:[]};
       case 'apply_theme':

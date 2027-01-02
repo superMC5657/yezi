@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AppSummary } from '../types';
+import contract from '../../../../tests/fixtures/recent-views-mask.json';
 import {
   filterMaskedRecentViews,
   loadRecentViewsMask,
@@ -41,6 +42,12 @@ describe('recentViewsMask', () => {
     const items = [makeApp('acme/alpha', 1000), makeApp('acme/beta', 900)];
     expect(loadRecentViewsMask()).toEqual({ clearedAtSec: 0, reopenedAt: {} });
     expect(filterMaskedRecentViews(items)).toEqual(items);
+  });
+
+  it.each(contract.cases)('与核心的清空规则一致：$name', ({ mask, items, shown }) => {
+    if (mask) window.localStorage.setItem('yezi_recent_views_mask', JSON.stringify(mask));
+    const rows = items.map(([id, at]) => makeApp(id as string, at as number));
+    expect(filterMaskedRecentViews(rows).map((app) => app.id)).toEqual(shown);
   });
 
   it('清空后遮罩当下及更早记录，新浏览记录（viewed_at > clearedAtSec）自动可见', () => {

@@ -49,7 +49,7 @@ export function AppIcon({ app, online, size = 'md' }: {
   const frame = useRef<HTMLSpanElement>(null);
   const revision = useContext(Revision);
   const source = revision + ':' + app.source + ':' + app.id;
-  const chosen = useChosenIcon(revision + ':' + app.id);
+  const chosen = useChosenIcon(revision, app.id);
   const [image, setImage] = useState<{ source: string; url: string; online: boolean }>();
   const icon = chosen !== undefined ? chosen && { source, url: chosen, online: false }
     : image?.source === source ? image : null;
@@ -75,7 +75,7 @@ export function AppIcon({ app, online, size = 'md' }: {
     <span className={'app-icon-frame size-' + size} ref={frame} aria-hidden="true">
       {icon
         ? <img className="app-icon-image" src={icon.url} alt="" onError={() => {
-            if (chosen) return chooseIcon(revision + ':' + app.id, null);
+            if (chosen) return chooseIcon(revision, app.id, null);
             if (icon.online) deferIcon(icon.source);
             setImage(undefined);
           }} />

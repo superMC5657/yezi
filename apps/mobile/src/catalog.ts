@@ -48,13 +48,11 @@ export interface ReleaseFile {
   size: number | null;
   platform: string | null;
   arch: string | null;
-  kind: string;
   digest: 'published' | 'manifest' | 'absent' | 'conflict';
 }
 
 export interface ReleaseFiles {
   page: string | null;
-  revision: string | null;
   files: ReleaseFile[];
   incomplete: boolean;
   /** Where the host has transferred the release repository. Refreshing can't unlock its files. */
@@ -106,11 +104,13 @@ export const catalog = {
 
 /**
  * What another account may keep of a row: everything for a catalog project, otherwise the coordinates alone.
- * A row that does not say whether it is in the catalog counts as outside it.
+ * A row that does not say whether it is in the catalog counts as outside it. So does the local library, which
+ * may hold private repositories.
  */
 export function bare(row: CatalogRow): CatalogRow {
-  if (row.cataloged === true || row.source === 'remote') return row;
-  const { id, forge, cataloged } = row;
+  if (row.source !== 'local' && (row.cataloged === true || row.source === 'remote')) return row;
+  const { id, forge } = row;
+  const cataloged = row.source === 'local' ? undefined : row.cataloged;
   return { id, name: id.split('/').pop()!, description: '', source: 'unknown', cataloged, needs_card: true, forge };
 }
 

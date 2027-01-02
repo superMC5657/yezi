@@ -226,7 +226,7 @@ def mobile(browser):
               }
               case 'similar_apps': return window.project?.similar(args) ?? {target_id: args.appId, items: []};
               case 'readme_page': return window.project?.readme(args) ?? {app_id: args.appId, owner: '', repo: '', host: 'github.com',
-                variants: [], kept: [], failure: null, unchecked: false};
+                variants: [], kept: [], failure: null, unchecked: false, unsupported: false};
               case 'readme_image': return window.project.image(args.url);
               case 'icon_source': return window.project.icon(args);
               case 'hand_off': window.handed = [...window.handed ?? [], args.item]; return !window.refused;
@@ -571,21 +571,21 @@ winget install --id LocalSend.LocalSend --source winget --accept-package-agreeme
 `;
       const picture = (label, w, h) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="#3f7f6b"/><circle cx="${w / 2}" cy="${h / 2}" r="${Math.min(w, h) / 4}" fill="#cfe6dd"/><text x="50%" y="50%" text-anchor="middle" font-size="${Math.round(h / 12)}" fill="#14352b">${label}</text></svg>`);
       const long = 'LocalSend-1.17.0-android-with-an-extraordinarily-long-build-identifier-20260301';
-      const file = (name, size, platform, arch, kind, digest) => ({key: 'key-' + name, name, size, platform, arch, kind, digest});
+      const file = (name, size, platform, arch, digest) => ({key: 'key-' + name, name, size, platform, arch, digest});
       const files = [
-        file(long + '-arm64v8.apk', 21180416, 'android', 'arm64', 'apk', 'published'),
-        file(long + '-armeabi-v7a.apk', 19180416, 'android', 'arm', 'apk', 'published'),
-        file(long + '.apks', 64180416, 'android', null, 'archive', 'manifest'),
-        file('LocalSend-1.17.0.ipa', null, 'ios', null, 'archive', 'absent'),
-        file('LocalSend-1.17.0-windows-x86-64.exe', 16180416, 'windows', 'x64', 'installer', 'published'),
-        file('LocalSend-1.17.0-linux-x86-64.AppImage', 33180416, 'linux', 'x64', 'archive', 'conflict'),
-        file('source-notes.zip', 180416, null, null, 'archive', 'absent'),
+        file(long + '-arm64v8.apk', 21180416, 'android', 'arm64', 'published'),
+        file(long + '-armeabi-v7a.apk', 19180416, 'android', 'arm', 'published'),
+        file(long + '.apks', 64180416, 'android', null, 'manifest'),
+        file('LocalSend-1.17.0.ipa', null, 'ios', null, 'absent'),
+        file('LocalSend-1.17.0-windows-x86-64.exe', 16180416, 'windows', 'x64', 'published'),
+        file('LocalSend-1.17.0-linux-x86-64.AppImage', 33180416, 'linux', 'x64', 'conflict'),
+        file('source-notes.zip', 180416, null, null, 'absent'),
       ];
       const facts = app => ({name: app.name, owner: app.id.split('/')[0], repo: app.id.split('/')[1], forge: 'github', forge_host: 'github.com',
         homepage: 'https://localsend.org/', license: 'Apache-2.0', stars: 68240, forks: 3590, category: app.category, verified: true,
         cataloged: true, source: 'remote', alternatives: ['AirDrop'], platforms: ['windows', 'macos', 'linux', 'android', 'ios']});
       const text = (id, failure = null) => ({app_id: id, owner: id.split('/')[0], repo: id.split('/')[1], host: 'github.com',
-        kept: failure ? ['zh-CN', 'en-US'] : [], failure, unchecked: false, variants: [
+        kept: failure ? ['zh-CN', 'en-US'] : [], failure, unchecked: false, unsupported: false, variants: [
           {lang: 'zh-CN', path: 'README_zh.md', read_at: 1790000000, markdown: readme}, {lang: 'en-US', path: 'README.md', read_at: 1790000000, markdown: '# LocalSend guide\n\nShare files nearby.\n\n## Install\n\nUse a package.'}]});
       window.apk = {revision: 'r', abis: ['arm64-v8a', 'armeabi-v7a'], system_version: '16', package_name: 'org.localsend.localsend_app',
         package_source: 'official', incomplete: false, recommended: 'apk-64',
@@ -596,13 +596,13 @@ winget install --id LocalSend.LocalSend --source winget --accept-package-agreeme
         facts: {}, release: {}, failure: null, exports: {revision: 0, tasks: []},
         similar: ({appId}) => ({target_id: appId, items: appId === apps[0].id ? apps.slice(1, 4).map((app, i) => ({...app,
           reasons: [[{kind: 'keywords', tokens: ['文件传输', '局域网']}], [{kind: 'owner', owner: 'x'}], [{kind: 'category', category: 'network'}]][i]})) : []}),
-        readme: ({appId}) => text(appId, project.failure),
+        readme: ({appId}) => project.unsupported ? {...text(appId), host: 'codeberg.org', variants: [], unsupported: true} : text(appId, project.failure),
         image: url => url.includes('missing') ? null : url.includes('badge') ? picture('badge', 90, 20)
           : url.includes('settings') ? picture('设置页', 480, 900) : picture('主界面', 1200, 700),
         icon: ({appId, mode}) => ({app_id: appId, image: null, source: 'docs', level: mode === 'next' ? 5 : 4, total: 5, can_cycle: true}),
         detail: id => ({version: 'v1.17.0',
           project: {...facts(apps.find(app => app.id === id)), ...project.facts},
-          files: {page: 'https://github.com/' + id + '/releases', revision: 'r', incomplete: !!project.partial, private: project.partial === 'private', files}, ...project.release}),
+          files: {page: 'https://github.com/' + id + '/releases', incomplete: !!project.partial, private: project.partial === 'private', files}, ...project.release}),
         export(name, request) {
           const old = project.exports.tasks[0];
           const source = files.find(item => item.key === (request.fileKey ?? old.file_key));
@@ -673,6 +673,9 @@ def detail_scenarios(page, wait, tap, capture):
     tap("保存到…")
     wait("所选位置无法写入")
     capture("files-unwritable")
+    page.evaluate("project.set({status: 'ready', reason: 'target_occupied'})")
+    wait("所选位置已有同名文件")
+    capture("files-occupied")
     page.evaluate("project.set({status: 'blocked', sha256: 'cd'.repeat(32), digest: 'mismatch', reason: 'digest_mismatch'})")
     wait("文件已删除")
     capture("files-mismatch")
@@ -758,6 +761,14 @@ def detail_scenarios(page, wait, tap, capture):
     page.go_back()
     size(390, 844)
     page.emulate_media(color_scheme="light")
+
+    # The README of other hosts is never read, which is not the same as having none.
+    page.evaluate("project.unsupported = true; project.failure = null; project.partial = null; project.release = {};"
+                  "project.facts = {...project.facts, forge: 'codeberg', forge_host: 'codeberg.org'}")
+    tap("刷新详情")
+    wait("叶子暂不读取此托管源的 README")
+    section("README")
+    capture("readme-unsupported")
     page.go_back()
     wait("继续查看")
     region = main.get_by_role("region", name="继续查看")

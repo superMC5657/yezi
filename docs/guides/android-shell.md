@@ -108,31 +108,33 @@ python -B apps/mobile/tests/check_apk.py "$dir/test-4005.apk" arm64-v8a x86_64 -
 
 ## 项目详情、README 与文件导出
 
+本节的「构建文件」是构建资产（[CONTEXT.md](../../CONTEXT.md)）在移动端界面上的名称。
+
 详情依次显示身份与版本、主操作、APK 选择、发布说明、构建文件、项目信息、相似项目和 README。文件名单默认折叠，正在处理的任务始终显示。从相似项目进入另一详情后，系统返回恢复原项目的 README 语言和滚动位置。
 
 | 命令 | 内容 |
 | --- | --- |
-| `browse_detail` | 增加 `project`（开发者、托管源、主页、协议、统计、收录标记）和 `files`（当前发布的全部文件、大小、平台、架构和校验依据，不含下载地址）。`incomplete` 表示刷新后才能导出，`moved_to` 表示发布仓已转移，`private` 表示私有仓，后两种刷新无效。`action` 是当前发布可做的事：`apk` 有适用安装包，`export` 只能导出。联网失败时 `failure` 给出原因，其余字段仍是本机副本 |
-| `app_actions` | 按顺序返回每行的 `action`，与详情用同一规则，每批至多 128 项。只读本机有效期内的详情，不联网。没有详情、已过期或私有的项目返回空 |
+| `browse_detail` | 返回 `project`（开发者、托管源、主页、协议、统计、收录标记）和 `files`（当前发布的全部文件、大小、平台、架构和校验依据，不含下载地址）。`incomplete` 表示刷新后才能导出，`moved_to` 表示发布仓已转移，`private` 表示已确认私有，后两种刷新无效。`action` 是当前发布可做的事：`apk` 有适用安装包，`export` 只能导出。联网失败时 `failure` 给出原因，其余字段仍是本机副本 |
+| `app_actions` | 按顺序返回每行的 `action`，与详情用同一规则，每批至多 128 项，GitHub 之外的托管源相同。只读本机有效期内的详情，不联网。没有详情、已过期或私有的项目返回空 |
 | `similar_apps` / `recent_views` | 相似项目与理由。最近浏览的读取、记录和清空，每次返回整份列表 |
 | `confirmed_icons` / `icon_source` | 批量读取已确认图标，每批至多 48 项。未收录项目的图标来源，`mode` 取值 `cached`（只读本机，离线和「我的」也可用）、`normal`（可联网找到第一个来源）、`next`（换下一个） |
-| `readme_page` | `cached` 只读本地，`normal` 与 `refresh` 联网。每种语言带各自的读取时间 `read_at`。没读全时以 `kept` 列出沿用本机副本的语言，并给出与上节相同的失败原因。没读全的正文不写入缓存 |
+| `readme_page` | `cached` 只读本地，`normal` 与 `refresh` 联网。每种语言带各自的读取时间 `read_at`。没读全时以 `kept` 列出沿用本机副本的语言，并给出与上节相同的失败原因。没读全的正文不写入缓存。只读取 GitHub 仓库，其他托管源返回 `unsupported`，界面给出源码仓链接，不说成没有 README |
 | `prepare_readme` / `readme_image` | 正文准备不联网。图片经核心缓存后以 `data:` 返回，请求不带访问令牌，WebView 不直接连接图片主机 |
 | `hand_off` | 把网页链接、文本或 PNG 交给系统，返回系统是否接受。只接受 http 和 https 地址 |
 | `file_exports`、`start_file_export`、`save_file_export` | 下载到私有目录并核对摘要，再写入系统选择器给出的文档 |
 | `stop_saving_export`、`cancel_file_export` | 前者停止正在进行的保存，文件回到待保存。后者取消下载或丢弃文件，对保存中的任务无效 |
 
-正文在 WebView 内净化后渲染，脚本和内联事件都不保留，章节锚点在页内跳转，其他链接只经 `hand_off` 打开。[readmeRender](../../apps/tauri/src/components/AppDetailModal/readmeRender.ts) 负责渲染，[markdownImages](../../apps/tauri/src/services/markdownImages.ts) 负责图片回填，Tauri 桌面端与移动端共用。正文里的图片地址可以是 http 或局域网主机，请求不带凭据，与桌面相同。
+正文在 WebView 内净化后渲染，脚本和内联事件都不保留，章节锚点在页内跳转，其他链接只经 `hand_off` 打开。能打开链接的平台还提供「问题反馈」，在源码仓新建 Issue 并填好名称和版本，地址由 [buildIssueUrl](../../apps/tauri/src/utils/appHelper.ts) 与桌面共用。[readmeRender](../../apps/tauri/src/components/AppDetailModal/readmeRender.ts) 负责渲染，[markdownImages](../../apps/tauri/src/services/markdownImages.ts) 负责图片回填，Tauri 桌面端与移动端共用。正文里的图片地址可以是 http 或局域网主机，请求不带凭据，与桌面相同。
 
 导出与安装互相独立，命令、文件键和私有目录都不同。导出写入用户在系统选择器中给出的文档，安装把文件交给 PackageInstaller 会话，两者都不经 FileProvider。FileProvider 只用于把复制的图片交给剪贴板。导出不写下载回执、安装会话和已装记录。
 
-取消选择器后任务回到待保存。每次保存有自己的编号，停止保存只影响这一次，选择器尚未返回也有效。写入失败时，只有已经开始写入或确认大小为零的文档才会删除，大小未知的保留，避免误删用户原有的文件。摘要与发布方不符的文件立即删除。任务只属于本次运行，私有目录在首次读取任务时清空。发布变化后，旧版任务只能丢弃。
+取消选择器后任务回到待保存。每次保存有自己的编号，停止保存只影响这一次，选择器尚未返回也有效。只写入空文档：所选文档已有内容时不写也不删，任务以 `target_occupied` 回到待保存。写入失败或中途停止时，叶子写过的文档和确认为空的文档会删除，无法判断的保留。摘要与发布方不符的文件立即删除。任务只属于本次运行，私有目录在首次读取任务时清空。发布变化后，旧版任务只能丢弃。
 
-私有仓库的文件不提供导出，因为下载不带访问令牌。发布仓已转移时，文件地址属于新仓，与收录坐标不符，按「构建资产取自有效发布仓的同一条 Release」（[CONTEXT.md](../../CONTEXT.md)、[ADR-0035](../adr/0035-unified-installer-and-inplace-update-engine.md)）拒绝，安装与导出相同。界面给出新坐标和发布页链接，收录清单更新后恢复。桌面的普通下载不做这项比对，可以直接下载。
+已确认私有的仓库不提供导出，因为下载不带访问令牌。登录期间读取的独立发布仓不能证明是公开的，仍可导出，但任务随该账号会话结束而消失。发布仓已转移时，文件地址属于新仓，与收录坐标不符，按「构建资产取自有效发布仓的同一条 Release」（[CONTEXT.md](../../CONTEXT.md)、[ADR-0035](../adr/0035-unified-installer-and-inplace-update-engine.md)）拒绝，安装与导出相同。界面给出新坐标和发布页链接，收录清单更新后恢复。桌面的普通下载不做这项比对，可以直接下载。
 
-退出登录或换号后，未收录项目的详情、README、手动更换的图标和列表摘要只留仓库坐标，再重新读取。导出任务保留到本次运行结束，它们只来自公开仓库。
+退出登录或换号后，未收录项目的详情、README、手动更换的图标和列表摘要只留仓库坐标，再重新读取。公开仓库的导出任务保留到本次运行结束。
 
-「继续查看」的读取、记录和清空在移动端由核心一次完成。桌面两端沿用各自的编排和偏好写入，清空规则相同，GPUI 与移动端共用核心的掩码类型，Tauri 由 `recentViewsMask.ts` 实现。
+「继续查看」的读取、记录和清空在移动端由核心一次完成。桌面两端沿用各自的编排和偏好写入。GPUI 与移动端共用核心的掩码类型，Tauri 由 `recentViewsMask.ts` 实现，两份实现都按 [recent-views-mask.json](../../tests/fixtures/recent-views-mask.json) 的样例测试。
 
 能力快照的 `export_files`、`open_links`、`clipboard` 决定这些操作是否出现，命令入口再核对一次。浏览版可以导出，不能安装。模拟 iOS 只能阅读和查看文件。
 
@@ -199,7 +201,7 @@ python tests/check_apk.py $apk x86_64
 
 ## 自动化与边界
 
-根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、外观与分组偏好、镜像及配额、GitHub 账号会话（`mobile_account`）与当前尝试的用户码复制和浏览器验证（`account_action`）、清单源与文档授权、目录浏览与发现、图标、本地收藏、私有 APK 下载、安装决策、结果读取与受管应用操作，以及 README、发布文件导出和系统交付（`hand_off`）。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
+根目录运行 `cargo test --locked --workspace` 覆盖宿主会话和共享核心，无需 Android SDK。仅 Android 目标装配 Tauri 和 Kotlin，业务经 yezi-core。参照 [Tauri 移动桥](https://v2.tauri.app/develop/plugins/develop-mobile/)与[能力授权](https://v2.tauri.app/security/capabilities/)，[本地 main 权限](../../apps/mobile/src-tauri/capabilities/main.json)只开放启动、刷新、设备信息、外观与分组偏好、镜像及配额、GitHub 账号会话（`mobile_account`）与当前尝试的用户码复制和浏览器验证（`account_action`）、清单源与文档授权、目录浏览与发现、图标、本地收藏、私有 APK 下载、安装决策、结果读取与受管应用操作，以及相似项目、最近浏览、列表行动作、README、构建资产导出和系统交付（`hand_off`）。图标由核心按应用 ID 定位，壳仅编码图标目录内的图片。设备信息不可用返回 null，目录快照字段缺失保留已有值，空数组确认清空。
 
 以下浏览器对照在仓库根执行，需要 Python Playwright 和 Chromium。脚本拦截请求，只提供本地构建文件与种子固定响应。截图不证明原生安装、系统返回或 Android 联网。
 

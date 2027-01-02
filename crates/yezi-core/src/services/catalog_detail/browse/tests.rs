@@ -1006,7 +1006,6 @@ async fn files_list_every_format_without_a_device_and_never_expose_addresses() {
         .unwrap()
         .files
         .unwrap();
-    assert_ne!(after.revision, files.revision);
     let next: Vec<_> = after.files.iter().map(|f| f.key.clone().unwrap()).collect();
     assert_ne!(keys[1], next[1]);
     keys.remove(1);
@@ -1023,7 +1022,7 @@ async fn files_list_every_format_without_a_device_and_never_expose_addresses() {
         .unwrap()
         .files
         .unwrap();
-    assert!(partial.incomplete && partial.revision.is_none());
+    assert!(partial.incomplete);
     assert!(partial.files.iter().any(|f| f.name == "Tool.ipa"));
     assert!(partial.files.iter().all(|f| f.key.is_none()));
     assert!(partial.moved_to.is_none());
@@ -1061,7 +1060,7 @@ async fn files_of_a_transferred_repository_name_its_new_home_and_stay_locked() {
             .unwrap();
         let files = detail.files.unwrap();
         assert_eq!(files.moved_to.as_deref(), expected);
-        assert!(files.incomplete && files.revision.is_none());
+        assert!(files.incomplete);
         assert!(!files.files.is_empty() && files.files.iter().all(|f| f.key.is_none()));
     }
 }
@@ -1291,15 +1290,21 @@ async fn list_rows_and_the_detail_page_agree_on_what_can_be_done() {
         let hits = api.hits();
         assert_eq!(rows(abis()).await.unwrap(), [action, None]);
         assert_eq!(api.hits(), hits);
-        // 没有设备事实、仓库私有或详情过期时都不下结论。
-        assert_eq!(rows(None).await.unwrap(), [None, None]);
+        // 独立发布仓只是不能证明公开，仍按公共下载处理。
         {
             let db = app.db().unwrap();
             let mut detail = db.get_app_detail(APP, None).unwrap().unwrap();
             detail.is_private = true;
             db.save_app_detail(APP, &detail).unwrap();
         }
-        assert_eq!(rows(abis()).await.unwrap(), [None, None]);
+        assert_eq!(rows(abis()).await.unwrap(), [action, None]);
+        let kept = browse_from(&app, APP, BrowseMode::Cached, sources(&api), abis())
+            .await
+            .unwrap();
+        assert_eq!(kept.action, action);
+        assert!(kept.files.is_none_or(|files| !files.private));
+        // 没有设备事实或详情过期时都不下结论。
+        assert_eq!(rows(None).await.unwrap(), [None, None]);
         {
             let db = app.db().unwrap();
             let mut detail = db.get_app_detail(APP, None).unwrap().unwrap();
@@ -1329,4 +1334,64 @@ async fn the_recorded_icon_source_is_read_without_the_network() {
     assert_eq!((saved.level, saved.is_cataloged), (4, false));
     assert_eq!(saved.remote_url, cycle.l4_url);
     assert!(saved.path.is_none());
+}
+
+/// 其他托管源没有发布记录，README 也没有读取。
+#[tokio::test]
+async fn projects_on_other_hosts_offer_their_files_and_never_claim_a_missing_readme() {
+    const WILD: &str = "codeberg:acme/tool";
+    let dir = tempfile::tempdir().unwrap();
+    let app = state(&dir);
+    let detail: AppDetail = serde_json::from_value(json!({
+        "id":WILD, "name":"Renamed", "owner":"acme", "repo":"tool",
+        "forge":"codeberg", "forge_host":"codeberg.org",
+        "icon":"", "icon_bg":"", "description":"改过的简介", "stars":0, "forks":0, "license":"",
+        "latest_version":"v9", "category":"dev", "category_name":"dev", "is_verified":false,
+        "platforms":["linux"], "changelog":"", "readme_markdown":"# tool\n\noriginal words",
+        "cached_at":crate::now_secs(),
+        "releases":[{"name":"Tool.AppImage", "size_bytes":45000000, "kind":"portable", "os":"linux", "arch":"x64",
+            "download_url":"https://codeberg.org/acme/tool/releases/download/v9/Tool.AppImage"}]
+    }))
+    .unwrap();
+    app.db().unwrap().save_app_detail(WILD, &detail).unwrap();
+    // 联网读取会一并写下本机的摘要匹配条件，没有它时缓存按过期处理。
+    let host = yezi_catalog::CatalogHost::asset_target_host(&*app);
+    let guest = |arch| u8::from(host.supports_guest(arch));
+    app.db()
+        .unwrap()
+        .save_etag(
+            &format!("yezi:forge-checksum-projection:{WILD}"),
+            &format!(
+                "v1:{}:{}:{}:{}",
+                host.os.as_str(),
+                host.arch.as_str(),
+                guest(yezi_assets::DetectedArch::X86),
+                guest(yezi_assets::DetectedArch::X86_64)
+            ),
+            "",
+            crate::now_secs(),
+        )
+        .unwrap();
+    let abis = || Some(device(&["arm64-v8a"]));
+    let page = browse_android_detail(&app, WILD, BrowseMode::Cached, abis())
+        .await
+        .unwrap();
+    assert!(!page.is_stale);
+    assert!(page.files.unwrap().files[0].key.is_some());
+    assert_eq!(page.action, Some(BrowseAction::Export));
+    assert_eq!(
+        cached_actions(app.clone(), vec![WILD.into()], abis())
+            .await
+            .unwrap(),
+        [page.action]
+    );
+    for mode in [BrowseMode::Cached, BrowseMode::Normal, BrowseMode::Refresh] {
+        let readme = read_readme(&app, WILD, mode, std::time::Duration::from_secs(1))
+            .await
+            .unwrap();
+        // 占位文字不是仓库的正文，没有读取也不等于没有。
+        assert!(readme.unsupported && !readme.unchecked);
+        assert!(readme.variants.is_empty() && readme.failure.is_none());
+        assert_eq!(readme.host, "codeberg.org");
+    }
 }

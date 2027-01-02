@@ -679,10 +679,10 @@ async fn resolve_forge_detail(
                 .unwrap_or_default(),
         },
         changelog: release_info.body.unwrap_or_default(),
-        readme_markdown: format!(
-            "# {}\n\n{}",
-            repo_info.name,
-            repo_info.description.unwrap_or_default()
+        // 只请求仓库和发布信息，正文用占位文字。
+        readme_markdown: crate::github::detail_fetch::placeholder_readme(
+            &repo_info.name,
+            &repo_info.description.unwrap_or_default(),
         ),
         readme_variants: None,
         releases: release_info.assets,
@@ -2661,18 +2661,7 @@ pub fn cached_release_published_at(
 /// 按需解析 README 多语言变体：`force_refresh` 跳过 DB 与内存备忘直探远端；
 /// 非强制且 `detail_ttl_secs > 0` 时复用 TTL 内 `app_details` / 内存备忘；
 /// 在途期间若被强制刷新或 OAuth 吊销失效，跳过缓存与 DB 回填，防止旧结果回流。
-pub async fn resolve_readme_variants(
-    state: &dyn CatalogHost,
-    sources: DetailSources<'_>,
-    clean_id: &str,
-    force_refresh: bool,
-) -> crate::AppResult<Vec<crate::models::ReadmeVariant>> {
-    resolve_readme(state, sources, clean_id, force_refresh)
-        .await
-        .map(|fetched| fetched.variants)
-}
-
-/// 同 [`resolve_readme_variants`]，另带正文没有读全的原因。
+/// 各语言的正文，以及没有读全的原因。
 pub async fn resolve_readme(
     state: &dyn CatalogHost,
     sources: DetailSources<'_>,

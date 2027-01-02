@@ -2024,6 +2024,17 @@ async fn scoped_readme<F: std::future::Future>(
     crate::request_scope::memo_scope(RequestCredential::github(state).unwrap().key(), future).await
 }
 
+async fn resolve_readme_variants(
+    state: &dyn CatalogHost,
+    sources: DetailSources<'_>,
+    id: &str,
+    force_refresh: bool,
+) -> crate::AppResult<Vec<crate::models::ReadmeVariant>> {
+    resolve_readme(state, sources, id, force_refresh)
+        .await
+        .map(|fetched| fetched.variants)
+}
+
 #[tokio::test]
 async fn resolve_readme_variants_respects_force_refresh_and_db_ttl_zero() {
     let state = test_state();

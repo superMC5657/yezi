@@ -1,0 +1,27 @@
+12.0 open 1 / 2
+12.3 /dev/input/event2 32767 32767
+14.5 pinch translate(0px, 0px) scale(1)
+16.3 pan translate(0px, 0px) scale(1)
+17.8 next 2 / 2 translate(0px, 0px) scale(1)
+20.0 zoom button translate(0px, 0px) scale(1.25)
+21.3 reset translate(0px, 0px) scale(1)
+22.3 double tap translate(0px, 0px) scale(2)
+23.0 again translate(0px, 0px) scale(1)
+25.2 copy None
+26.6 stored drwx--S--- 4 u0_a156 u0_a156_cache 4096 2027-01-02 03:34 assets
+drwx--S--- 2 u0_a156 u0_a156_cache 4096 2027-01-02 03:34 assets-dynamic
+drwx--S--- 2 u0_a156 u0_a156_cache 4096 2027-01-02 03:41 clipboard
+drwx--S--- 2 u0_a156 u0_a156_cache 4096 2027-01-02 03:34 tmp
+
+--
+-rw------- 1 u0_a156 u0_a156_cache 2263 2027-01-02 03:34 2c4796b8264c5e51.svg
+
+cache/yezi/clipboard:
+total 12
+-rw------- 1 u0_a156 u0_a156_cache 7079 2027-01-02 03:41 1798861280848970800.png
+27.9 closed True 6395.4287109375 6395.4287109375
+29.8 code copied 已复制 'brew update\nbrew install localsend-cli\n'
+31.5 wide [['TABLE', 438, 380], ['TABLE', 380, 380], ['TABLE', 380, 380], ['PRE', 379, 379], ['PRE', 379, 379], ['PRE', 461, 379], ['PRE', 398, 379], ['PRE', 554, 379], ['TABLE', 387, 380], ['PRE', 379, 379], ['PRE', 379, 379], ['PRE', 379, 379], ['PRE', 379, 379], ['PRE', 379, 379], ['PRE', 379, 379], ['PRE', 379, 379], ['PRE', 379, 379], ['PRE', 379, 379]] page overflow 0
+35.7 chapter top 60.08928680419922
+39.5 link -> topResumedActivity=ActivityRecord{100378081 u0 org.chromium.webview_shell/.WebViewBrowserActivity t55}
+39.6 Intent { act=android.intent.action.VIEW cat=[android.intent.category.BROWSABLE] dat=https://github.com/localsend/localsend/blob/HEAD/support/readme/README_ZH.md xflg=0x4 cmp=org.chromium.webview_shell/.WebViewBrowserActivity }

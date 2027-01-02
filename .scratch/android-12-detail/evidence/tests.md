@@ -1,5 +1,7 @@
 # 测试记录
 
+本页记录开发期产品 `6fa815a7`，最终产品的结果见[评审与复验](review/README.md)。表中「此后没有改动」只适用于开发期。
+
 2027-01-02，Rust 1.101.0 MSVC、Node 24.14.0、pnpm 10.33.0、Python 3.13.0。独立的 APPDATA、LOCALAPPDATA、TEMP 和 Cargo 输出目录，Cargo 离线。
 
 ## 命令与结果

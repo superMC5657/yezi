@@ -1,0 +1,5 @@
+16.2 发布仓已迁至 concord-net/FlClash，与收录信息不一致，暂不能在应用内下载。可前往发布页下载。
+20.0 ['来自 \nchen08209/flclash · v0.9.7', '发布仓已迁至 concord-net/FlClash，与收录信息不一致，暂不能在应用内下载。可前往发布页下载。'] [True, True, True, True, True, True, True, True, True, True, True, True, True, True, True]
+26.6 landscape [818, 388, True, 'FlClash']
+29.9 portrait True
+31.1 closed True 8108.9521484375 8108.9521484375

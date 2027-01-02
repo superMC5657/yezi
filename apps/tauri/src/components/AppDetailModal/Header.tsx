@@ -24,6 +24,7 @@ import { VerifiedBadge, resolveVerifiedBadgeVariant } from '../VerifiedBadge';
 import { resolveMoveInState } from '../moveInState';
 import {
   buildAppRepoUrl,
+  buildIssueUrl,
   formatBytes,
   formatHomepageDisplay,
   isCatalogedFailClosed,
@@ -334,16 +335,12 @@ export const Header: React.FC<HeaderProps> = ({
 
   // 问题反馈 → 预填标题与正文直达仓库 Issues 新建页（复用 openUrl 外链通道）
   const handleOpenIssueFeedback = (e: React.MouseEvent) => {
-    const title = encodeURIComponent(
-      t('detail.issue_feedback_title', { name: displayName, version: app.latest_version }),
-    );
-    const body = encodeURIComponent(
-      t('detail.issue_feedback_body', {
-        version: app.latest_version,
-        platform: navigator.platform,
-      }),
-    );
-    handleOpenExternal(e, `${repoUrl}/issues/new?title=${title}&body=${body}`);
+    const title = t('detail.issue_feedback_title', { name: displayName, version: app.latest_version });
+    const body = t('detail.issue_feedback_body', {
+      version: app.latest_version,
+      platform: navigator.platform,
+    });
+    handleOpenExternal(e, buildIssueUrl(repoUrl, title, body));
   };
 
   const effectiveAlternatives = useMemo(() => {

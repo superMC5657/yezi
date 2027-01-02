@@ -33,3 +33,17 @@ Status: needs-triage
 设备上没有复现写出时空间不足。发布仓已转移的项目只能在发布页下载，原因见[规格差别](../evidence/README.md#与规格的差别)。断点和后台队列属于 [18](../../android-18-background/spec.md)。
 
 [提交与规格差别](../evidence/README.md) · [测试](../evidence/tests.md) · [设备](../evidence/device.md) · [截图](../evidence/visual.md)。
+
+### 2027-01-02 · Android 12 两轮评审与最终复验
+
+基线 `23bbd4fb`，最终产品 `f471c2a7`。四条验收维持**通过**，无导出为宿主模拟。
+
+- 所选文档已有内容时不写也不删，提示换名字或位置。已在两版安装包上用已有文件核对，原文件不变。
+- 保存可单独停止，选择器打开时也有效，文件回到待保存。
+- 旧版发布的待保存文件只能丢弃。
+- 已确认私有的仓库不提供导出。登录期间读取的独立发布仓不能证明公开，任务随该账号会话消失。
+- 发布信息请求失败时写明原因并可重试。
+
+写出时空间不足仍未在设备上复现。发布仓已转移的项目只能在发布页下载，衔接写入 [15-01](../../android-15-catalog-editor/issues/01-draft.md)。
+
+[两轮评审与处理](../evidence/review/README.md) · [测试](../evidence/review/tests.txt) · [设备](../evidence/review/device.md) · [截图](../evidence/review/visual.md)。

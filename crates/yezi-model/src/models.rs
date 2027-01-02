@@ -290,6 +290,9 @@ mod app_core_tests {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReadmeVariantsResponse {
     pub variants: Vec<ReadmeVariant>,
+    /// 有语言没有读到的原因。此时客户端不应缓存，下次打开重新读取。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<crate::FetchErrorKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

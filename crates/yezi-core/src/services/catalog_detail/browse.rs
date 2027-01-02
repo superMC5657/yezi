@@ -139,11 +139,12 @@ pub(crate) async fn cached_actions(
                     return Ok(None);
                 };
                 let repo = state.db()?.release_source(&id)?;
-                let current = detail
+                // 其他托管源没有发布记录，构建资产由详情自带。
+                if detail
                     .release
                     .as_ref()
-                    .is_some_and(|row| row.repo.eq_ignore_ascii_case(&repo));
-                if !current || detail.is_stale == Some(true) {
+                    .is_some_and(|row| !row.repo.eq_ignore_ascii_case(&repo))
+                {
                     return Ok(None);
                 }
                 let apk = apk::project(&state, &id, &repo, &detail, device.clone())?;
@@ -162,15 +163,16 @@ fn usable_action(
     apk: Option<&ApkChoices>,
     files: Option<&ReleaseFiles>,
 ) -> Option<BrowseAction> {
-    let apk = apk.filter(|apk| !apk.incomplete && !detail.is_private)?;
-    if !apk.candidates.is_empty() {
+    let apk = apk.filter(|apk| !apk.abis.is_empty())?;
+    if detail.is_stale == Some(true) || files::release_repo_private(detail) {
+        return None;
+    }
+    if !apk.incomplete && !apk.candidates.is_empty() {
         return Some(BrowseAction::Apk);
     }
-    files?
-        .files
-        .iter()
-        .any(|file| file.key.is_some())
-        .then_some(BrowseAction::Export)
+    files
+        .filter(|list| !list.incomplete && list.files.iter().any(|file| file.key.is_some()))
+        .map(|_| BrowseAction::Export)
 }
 
 pub(crate) async fn browse_detail(

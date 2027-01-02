@@ -57,11 +57,17 @@ export function onlineIcon(source: string, id: string) {
 }
 
 // A new icon source applies to every list that already shows the project. Null means initials.
+// Choices only live as long as the catalog and account they were made in.
+let scope: string | undefined;
 const chosen = new Map<string, string | null>();
 const listeners = new Set<() => void>();
 
-export function chooseIcon(key: string, url: string | null) {
-  chosen.set(key, image(url));
+export function chooseIcon(at: string, id: string, url: string | null) {
+  if (at !== scope) {
+    scope = at;
+    chosen.clear();
+  }
+  chosen.set(id, image(url));
   for (const notify of listeners) notify();
 }
 
@@ -70,6 +76,6 @@ function subscribe(notify: () => void) {
   return () => { listeners.delete(notify); };
 }
 
-export function useChosenIcon(key: string) {
-  return useSyncExternalStore(subscribe, () => chosen.get(key));
+export function useChosenIcon(at: string, id: string) {
+  return useSyncExternalStore(subscribe, () => at === scope ? chosen.get(id) : undefined);
 }

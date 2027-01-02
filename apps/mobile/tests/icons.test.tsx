@@ -137,8 +137,25 @@ it('applies a newly chosen source to every list showing the project, including i
   const view = render(<><AppIcon app={row} online={false} /><AppIcon app={{ ...row, source: 'unknown' }} online={false} />
     <AppIcon app={{ ...row, id: 'wild/other' }} online={false} /></>);
   await act(async () => {});
-  act(() => chooseIcon(':wild/project', 'data:image/png;base64,AQ=='));
+  act(() => chooseIcon('', 'wild/project', 'data:image/png;base64,AQ=='));
   expect(Array.from(view.container.querySelectorAll('img'), image => image.src.slice(-4))).toEqual(['AQ==', 'AQ==']);
-  act(() => chooseIcon(':wild/project', null));
+  act(() => chooseIcon('', 'wild/project', null));
   expect(view.container.querySelectorAll('img')).toHaveLength(0);
+});
+
+it('keeps a chosen source only for the catalog and account it was made in', async () => {
+  const row = { ...app, id: 'wild/scoped' };
+  const at = (revision: string) => <Revision.Provider value={revision}><AppIcon app={row} online={false} /></Revision.Provider>;
+  const view = render(at('1'));
+  await act(async () => {});
+  act(() => chooseIcon('1', row.id, 'data:image/png;base64,AQ=='));
+  expect(view.container.querySelector('img')).toBeTruthy();
+  view.rerender(at('2'));
+  await act(async () => {});
+  expect(view.container.querySelector('img')).toBeNull();
+  // A choice made in the new scope drops the earlier ones, so going back shows nothing either.
+  act(() => chooseIcon('2', 'wild/else', null));
+  view.rerender(at('1'));
+  await act(async () => {});
+  expect(view.container.querySelector('img')).toBeNull();
 });

@@ -1,0 +1,25 @@
+caps {'platform': 'android', 'device': True, 'apk_download': True, 'query': False, 'install': 'unsupported', 'uninstall': False, 'system_theme': True, 'system_proxy': True, 'documents': True, 'copy_verification': True, 'open_verification': True, 'export_files': True, 'open_links': True, 'clipboard': True}
+offline catalog ['分类，当前为 全部分类', '平台，当前为 Android', '排序，当前为 目录顺序'] ['RustDesk', 'Godot Engine', 'frp', 'LocalSend']
+['', '全部平台 433', 'Windows 391', 'macOS 350', 'Linux 332', 'iOS 18', 'Android 53', '其他 0', '清空选择']
+category ['分类，当前为 网络应用', '平台，当前为 Android', '排序，当前为 目录顺序'] ['LocalSend', 'FlClash', 'Hiddify', 'Gopeed', 'Brave', 'EasyTier']
+latest ['时间，当前为 30 天', '平台，当前为 Android', '排序，当前为 日期从新到旧'] ['Godot Engine', 'frp', 'Kazumi', 'ZeroClaw', 'Gopeed']
+7 天 [] 当前时间范围内暂无新应用
+
+查看 30 天
+查看 90 天
+90 天 ['crush', 'StreetComplete', 'Drift'] None
+最近更新 [] 近 7 天暂无应用更新
+
+浏览分类
+trends offline 发现
+分类
+最新
+趋势
+周趋势
+全部语言
+全部分类
+Android
+
+当前离线。
+
+重试

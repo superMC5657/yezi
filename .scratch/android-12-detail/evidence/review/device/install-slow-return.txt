@@ -1,0 +1,8 @@
+2.3 A before {'title': 'Gopeed', 'repo': 'gopeedlab/gopeed', 'icon': 0, 'readme': '      \n\nOfficial\xa0Website\xa0· Extension\xa0Store\xa0· Download\xa0|\u2002Engl', 'lang': 'EN', 'apk': ['Gopeed-v2.1.0-android-x86_64.apk|x86_64 · 匹配设备架构 · 推荐|已选', 'Gopeed-v2.1.0-android.apk|未标明架构 · 待检查|选用'], 'scroll': 15306, 'busy': False}
+8.8 B slow {'title': 'Motrix', 'repo': 'agalwood/motrix', 'icon': 0, 'apk': [], 'scroll': 0, 'busy': True}
+9.3 B slow {'title': 'Motrix', 'repo': 'agalwood/motrix', 'icon': 0, 'apk': [], 'scroll': 0, 'busy': True}
+9.9 B slow {'title': 'Motrix', 'repo': 'agalwood/motrix', 'icon': 0, 'apk': [], 'scroll': 0, 'busy': True}
+12.1 back early {'title': 'Gopeed', 'repo': 'gopeedlab/gopeed', 'icon': 0, 'readme': '      \n\nOfficial\xa0Website\xa0· Extension\xa0Store\xa0· Download\xa0|\u2002Engl', 'lang': 'EN', 'apk': ['Gopeed-v2.1.0-android-x86_64.apk|x86_64 · 匹配设备架构 · 推荐|已选', 'Gopeed-v2.1.0-android.apk|未标明架构 · 待检查|选用'], 'scroll': 15306, 'busy': False}
+21.0 B later {'title': 'Motrix', 'repo': 'agalwood/motrix', 'icon': 0, 'apk': [], 'scroll': 0, 'busy': True}
+22.3 A again {'title': 'Gopeed', 'repo': 'gopeedlab/gopeed', 'icon': 0, 'readme': '      \n\nOfficial\xa0Website\xa0· Extension\xa0Store\xa0· Download\xa0|\u2002Engl', 'lang': 'EN', 'apk': ['Gopeed-v2.1.0-android-x86_64.apk|x86_64 · 匹配设备架构 · 推荐|已选', 'Gopeed-v2.1.0-android.apk|未标明架构 · 待检查|选用'], 'scroll': 15306, 'busy': False}
+28.4 A settled {'title': 'Gopeed', 'repo': 'gopeedlab/gopeed', 'icon': 0, 'readme': '      \n\nOfficial\xa0Website\xa0· Extension\xa0Store\xa0· Download\xa0|\u2002Engl', 'lang': 'EN', 'apk': ['Gopeed-v2.1.0-android-x86_64.apk|x86_64 · 匹配设备架构 · 推荐|已选', 'Gopeed-v2.1.0-android.apk|未标明架构 · 待检查|选用'], 'scroll': 15306, 'busy': False}

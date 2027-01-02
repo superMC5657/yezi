@@ -92,6 +92,9 @@ export function App() {
   const epoch = useAccountEpoch(generation);
   const favorites = useFavorites(startup.snapshot, epoch);
   const recent = useRecent(startup.snapshot, epoch);
+  // Files that only this account could prove to exist leave with it.
+  const reloadExports = exports.reload;
+  useEffect(() => { if (epoch) reloadExports(); }, [epoch, reloadExports]);
   // A detail page outlives sign-out in the history. Another account only gets the coordinates.
   const app = useMemo(() => route.app && route.reader !== undefined && generation !== undefined
     && route.reader !== generation ? bare(route.app) : route.app, [route.app, route.reader, generation]);

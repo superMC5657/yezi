@@ -1,0 +1,4 @@
+8.9 double tap translate(0px, 0px) scale(2)
+10.1 pan translate(55.4002px, 16.6202px) scale(2)
+12.0 next translate(0px, 0px) scale(1)
+13.3 closed True

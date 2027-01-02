@@ -6,10 +6,7 @@ use yezi_core::services::{ExportSnapshot, StartExport};
 
 #[cfg(target_os = "android")]
 fn notify(app: &tauri::AppHandle) {
-    use tauri::Manager;
-    if let Some(view) = app.get_webview_window("main") {
-        let _ = view.eval("window.dispatchEvent(new Event('yezi://exports-changed'))");
-    }
+    super::downloads::dispatch(app, "yezi://exports-changed");
 }
 
 #[cfg_attr(target_os = "android", tauri::command)]
@@ -163,7 +160,13 @@ pub(super) mod tests {
                 &json!({"request":start,(key):"forged"})
             ));
         }
-        for outcome in ["cancelled", "unwritable", "no_space", "unavailable"] {
+        for outcome in [
+            "cancelled",
+            "occupied",
+            "unwritable",
+            "no_space",
+            "unavailable",
+        ] {
             assert!(from_value::<SaveReceipt>(json!({ "outcome": outcome })).is_ok());
         }
         for reply in [

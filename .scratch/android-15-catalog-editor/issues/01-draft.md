@@ -12,6 +12,8 @@ Status: needs-triage
 
 发布仓转移后，收录坐标与文件地址不符，移动端不能下载或安装，见[12 的说明](../../android-12-detail/evidence/README.md#与规格的差别)。实例是 `chen08209/flclash`，文件属于 `concord-net/FlClash`。草稿应能修改发布仓并取用详情的 `moved_to`。公共清单的更新在 `yezi-catalog` 仓库提交，不属于本票。
 
+本地收录可能含私有仓，不能当作公开内容。移动端以 `source` 为 `local` 的条目在退出或换号后只留仓库坐标并重新读取（`apps/mobile/src/catalog.ts` 的 `bare`）。本票接入本地收录后沿用这条规则。
+
 桌面行为参照 `list_custom_apps`、`move_in_to_draft`、`draft_from_repo`、`save_custom_app`、`delete_custom_app`。
 
 界面验收遵循[本步移动界面](../spec.md#移动界面)，证据按[功能对照表](../../android-client/coverage.md#移动界面证据)记录。

@@ -28,21 +28,18 @@ pub struct ReleaseFile {
     /// `None` 表示文件名没有标明系统。
     pub platform: Option<&'static str>,
     pub arch: Option<String>,
-    pub kind: &'static str,
     pub digest: DigestBasis,
 }
 
 #[derive(Debug, Default, Serialize)]
 pub struct ReleaseFiles {
     pub page: Option<String>,
-    /// 全部文件身份的指纹。清单不完整时没有。
-    pub revision: Option<String>,
     pub files: Vec<ReleaseFile>,
     /// 缓存缺少部分文件的信息，刷新后才能导出。
     pub incomplete: bool,
     /// 托管源已把发布仓转到这个坐标，全部文件都属于它。收录坐标更新前不能在应用内取得，刷新也不会改变。
     pub moved_to: Option<String>,
-    /// 私有仓库的文件需要凭据才能取得，而公共下载不带凭据，只能在发布页下载。
+    /// 已确认发布仓私有。它的文件需要凭据才能取得，而公共下载不带凭据，只能在发布页下载。
     pub private: bool,
 }
 
@@ -52,6 +49,8 @@ pub(in crate::services) struct Source {
     pub asset: ReleaseAsset,
     pub repo: String,
     pub version: String,
+    /// 登录时读取的独立发布仓，不能证明它是公开的。
+    pub unproven: bool,
 }
 
 pub(in crate::services) struct Inventory {
@@ -107,7 +106,6 @@ fn describe(asset: &ReleaseAsset, listed: bool, digest: DigestBasis) -> ReleaseF
         size: (asset.size_bytes > 0).then_some(asset.size_bytes),
         platform,
         arch: class.arch_explicit.then(|| class.arch.as_str().to_owned()),
-        kind: class.kind.as_str(),
         digest,
     }
 }
@@ -132,6 +130,16 @@ fn platform_order(platform: Option<&str>) -> usize {
     platform
         .and_then(|name| ORDER.iter().position(|item| *item == name))
         .unwrap_or(ORDER.len())
+}
+
+/// `is_private` 也标记「登录时读取、不能证明公开」的独立发布仓，供退出时清理。
+/// 只有源码仓自己发布时，它才说明发布文件是私有的。
+pub(super) fn release_repo_private(detail: &AppDetail) -> bool {
+    detail.is_private
+        && detail
+            .release
+            .as_ref()
+            .is_none_or(|row| row.repo.eq_ignore_ascii_case(&detail.core.id))
 }
 
 pub(in crate::services) fn inventory(
@@ -249,12 +257,13 @@ pub(in crate::services) fn inventory(
                 })
         })
         .map(str::to_owned);
+    let private = release_repo_private(detail);
     let mut sources = HashMap::new();
     let mut files = Vec::with_capacity(assets.len());
     for (asset, shown, basis) in assets {
         let mut file = describe(&asset, shown, basis);
         // 私有仓库的文件没有键，因此也不能成为导出请求。
-        if detail.is_private {
+        if private {
             files.push(file);
             continue;
         }
@@ -296,6 +305,7 @@ pub(in crate::services) fn inventory(
                     asset,
                     repo: repo.to_owned(),
                     version: version.to_owned(),
+                    unproven: detail.is_private,
                 },
             );
             file.key = Some(key);
@@ -307,18 +317,13 @@ pub(in crate::services) fn inventory(
     files.sort_by(|a, b| {
         (platform_order(a.platform), &a.name).cmp(&(platform_order(b.platform), &b.name))
     });
-    let revision = (!incomplete && !detail.is_private).then(|| {
-        let keys: Vec<_> = files.iter().map(|file| &file.key).collect();
-        yezi_model::sha256_digest_hex(&serde_json::to_vec(&keys).expect("serializable keys"))
-    });
     Ok(Some(Inventory {
         view: ReleaseFiles {
             page: record.and_then(|row| row.page.clone()),
-            revision,
             files,
             incomplete,
             moved_to,
-            private: detail.is_private,
+            private,
         },
         sources,
         raw,
